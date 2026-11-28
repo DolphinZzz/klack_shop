@@ -1,201 +1,93 @@
-from __future__ import annotations
+from contextlib import asynccontextmanager
 
-from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
-import logging
-from typing import Any
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from fastapi import FastAPI
-from langgraph.checkpoint.base import BaseCheckpointSaver
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from app.agents.orchestrator import init_customer_agent
+from app.core.config import settings
+from app.core.exceptions import ApplicationError
+from app.core.logging import configure_logging, get_logger
+from app.modules.chat.router import router as chat_router
+from app.modules.chat_thread.router import router as chat_thread_router
 
-from app.agent.graph import build_customer_service_graph, open_postgres_checkpointer
-from app.agent.llm import LlmFactory, create_default_llm_factory
-from app.clients.mall_client import MallInternalClient
-from app.config import Settings, get_settings
-from app.db.session import dispose_engine, get_session_factory
-from app.kb.embeddings import get_qwen_embeddings
-from app.kb.milvus_store import KbRetriever, MilvusKbStore
-from app.kb.mineru_parser import MinerUParser
-from app.repositories.ticket_repo import TicketRepository
-from app.routers.admin_cs import router as admin_router
-from app.routers.client_cs import router as client_router
-from app.services.chat_service import ChatService
-
-logger = logging.getLogger(__name__)
-
-
-def _build_ticket_repo_factory(session_factory: async_sessionmaker[AsyncSession]):
-    @asynccontextmanager
-    async def _ticket_repo_scope() -> AsyncIterator[TicketRepository]:
-        async with session_factory() as session:
-            try:
-                yield TicketRepository(session)
-                await session.commit()
-            except Exception:
-                await session.rollback()
-                raise
-
-    return _ticket_repo_scope
+# 初始化全局控制台日志
+configure_logging(settings.logging.level)
+logger = get_logger(__name__)
 
 
 @asynccontextmanager
-async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-    """初始化 PostgreSQL 检查点保存器、Milvus 集合、内网商城客户端及编译后的状态图。"""
-    settings: Settings = getattr(application.state, "settings", None) or get_settings()
-    owns_engine = getattr(application.state, "session_factory", None) is None
-    owns_mall_client = getattr(application.state, "mall_client", None) is None
+async def lifespan(app: FastAPI):
+    """应用生命周期管理：启动时初始化数据库连接、Checkpointer 与编译后的状态图。"""
+    logger.info("【%s】应用启动中...", settings.app.name)
+    from app.infra.checkpointer import close_checkpointer, init_checkpointer
+    from app.infra.database import close_database, init_database
 
-    async with AsyncExitStack() as stack:
-        session_factory = getattr(application.state, "session_factory", None)
-        if session_factory is None:
-            session_factory = get_session_factory()
-            application.state.session_factory = session_factory
-            if owns_engine:
-                stack.push_async_callback(dispose_engine)
-
-        checkpointer = getattr(application.state, "checkpointer", None)
-        if checkpointer is None:
-            checkpointer = await stack.enter_async_context(
-                open_postgres_checkpointer(settings.postgres_dsn)
-            )
-            application.state.checkpointer = checkpointer
-
-        mall_client = getattr(application.state, "mall_client", None)
-        if mall_client is None:
-            mall_client = MallInternalClient.from_settings(settings)
-            application.state.mall_client = mall_client
-            if owns_mall_client and hasattr(mall_client, "aclose"):
-                stack.push_async_callback(mall_client.aclose)
-
-        kb_store = getattr(application.state, "kb_store", None)
-        if kb_store is None:
-            kb_store = MilvusKbStore.from_settings(settings)
-            await kb_store.ensure_collection()
-            application.state.kb_store = kb_store
-
-        kb_embeddings = getattr(application.state, "kb_embeddings", None)
-        if kb_embeddings is None and settings.dashscope_api_key:
-            kb_embeddings = get_qwen_embeddings(settings)
-            application.state.kb_embeddings = kb_embeddings
-        elif kb_embeddings is None:
-            logger.warning("DASHSCOPE_API_KEY is not configured; KB embeddings/retriever disabled")
-
-        kb_retriever = getattr(application.state, "kb_retriever", None)
-        if kb_retriever is None and kb_embeddings is not None:
-            kb_retriever = KbRetriever(kb_embeddings, kb_store)
-            application.state.kb_retriever = kb_retriever
-
-        if getattr(application.state, "kb_parser", None) is None:
-            application.state.kb_parser = MinerUParser.from_settings(settings)
-
-        graph = getattr(application.state, "graph", None)
-        configured_llm_factory = getattr(application.state, "llm_factory", None)
-        if graph is None:
-            if configured_llm_factory is None and not settings.deepseek_api_key:
-                logger.warning(
-                    "DEEPSEEK_API_KEY is not configured; customer service graph disabled"
-                )
-            else:
-                resolved_llm_factory = configured_llm_factory or create_default_llm_factory(
-                    settings
-                )
-                graph = build_customer_service_graph(
-                    checkpointer=checkpointer,
-                    mall_client=mall_client,
-                    kb_retriever=kb_retriever,
-                    ticket_repo_factory=_build_ticket_repo_factory(session_factory),
-                    llm_factory=resolved_llm_factory,
-                )
-                application.state.graph = graph
-
-        if getattr(application.state, "chat_service", None) is None and graph is not None:
-            application.state.chat_service = ChatService(
-                graph=graph,
-                session_factory=session_factory,
-                heartbeat_interval=getattr(application.state, "sse_heartbeat_interval", 15.0),
-                disconnect_check_interval=getattr(
-                    application.state, "sse_disconnect_check_interval", 0.2
-                ),
-            )
-
+    try:
+        # 1. 初始化数据库连接池并自动建表
+        await init_database()
+        # 2. 初始化 LangGraph PostgreSQL 检查点保存器
+        checkpointer = await init_checkpointer()
+        # 3. 编译主状态图并挂载到全局 app.state
+        app.state.agent = await init_customer_agent(checkpointer)
         yield
+    finally:
+        logger.info("应用关闭中...")
+        await close_database()
+        await close_checkpointer()
 
 
-def create_app(
-    *,
-    settings: Settings | None = None,
-    session_factory: async_sessionmaker[AsyncSession] | None = None,
-    checkpointer: BaseCheckpointSaver[Any] | None = None,
-    mall_client: Any = None,
-    kb_store: Any = None,
-    kb_embeddings: Any = None,
-    kb_retriever: Any = None,
-    kb_parser: Any = None,
-    llm_factory: LlmFactory | None = None,
-    graph: Any = None,
-    chat_service: ChatService | None = None,
-    sse_heartbeat_interval: float = 15.0,
-    sse_disconnect_check_interval: float = 0.2,
-) -> FastAPI:
-    """创建并配置 `sz-agent` 的 FastAPI 应用实例。"""
-    application = FastAPI(title="sz-agent", version="0.1.0", lifespan=lifespan)
+app = FastAPI(
+    title=settings.app.name,
+    debug=settings.app.debug,
+    lifespan=lifespan,
+)
 
-    if settings is not None:
-        application.state.settings = settings
-        application.dependency_overrides[get_settings] = lambda: settings
-    if session_factory is not None:
-        application.state.session_factory = session_factory
-    if checkpointer is not None:
-        application.state.checkpointer = checkpointer
-    if mall_client is not None:
-        application.state.mall_client = mall_client
-    if kb_store is not None:
-        application.state.kb_store = kb_store
-    if kb_embeddings is not None:
-        application.state.kb_embeddings = kb_embeddings
-    if kb_retriever is not None:
-        application.state.kb_retriever = kb_retriever
-    if kb_parser is not None:
-        application.state.kb_parser = kb_parser
-    if llm_factory is not None:
-        application.state.llm_factory = llm_factory
-    application.state.sse_heartbeat_interval = sse_heartbeat_interval
-    application.state.sse_disconnect_check_interval = sse_disconnect_check_interval
-
-    # 支持绕过 FastAPI lifespan 启动流程的 ASGI 传输层测试
-    if graph is not None:
-        application.state.graph = graph
-    elif checkpointer is not None and session_factory is not None:
-        resolved_settings = settings or get_settings()
-        application.state.graph = build_customer_service_graph(
-            checkpointer=checkpointer,
-            mall_client=mall_client,
-            kb_retriever=kb_retriever,
-            ticket_repo_factory=_build_ticket_repo_factory(session_factory),
-            llm_factory=llm_factory or create_default_llm_factory(resolved_settings),
-        )
-
-    if chat_service is not None:
-        application.state.chat_service = chat_service
-    elif (
-        getattr(application.state, "graph", None) is not None
-        and session_factory is not None
-    ):
-        application.state.chat_service = ChatService(
-            graph=application.state.graph,
-            session_factory=session_factory,
-            heartbeat_interval=sse_heartbeat_interval,
-            disconnect_check_interval=sse_disconnect_check_interval,
-        )
-
-    @application.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok"}
-
-    application.include_router(client_router)
-    application.include_router(admin_router)
-    return application
+# 开发期 CORS 跨域放行，便于前端或接口调试工具直连
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:9850",
+        "http://127.0.0.1:9850",
+        "http://localhost:9848",
+        "http://127.0.0.1:9848",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
-app = create_app()
+@app.get("/health", summary="健康检测接口")
+async def health_check() -> dict[str, str]:
+    """基础健康探活接口。"""
+    return {"status": "ok"}
+
+
+@app.exception_handler(ApplicationError)
+def handle_application_error(request: Request, exc: ApplicationError) -> JSONResponse:
+    """统一将自定义业务异常转换为标准 JSON 响应。"""
+    logger.warning("业务异常: path=%s code=%s message=%s", request.url.path, exc.code, exc.message)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "code": exc.code,
+            "message": exc.message,
+        },
+    )
+
+
+app.include_router(chat_router)
+app.include_router(chat_thread_router)
+
+
+if __name__ == "__main__":
+    uvicorn.run(
+        "app.main:app",
+        host=settings.app.host,
+        port=settings.app.port,
+        reload=False,
+    )
