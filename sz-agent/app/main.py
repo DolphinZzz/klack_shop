@@ -2,7 +2,6 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.agents.orchestrator import init_customer_agent
@@ -45,21 +44,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# 开发期 CORS 跨域放行，便于前端或接口调试工具直连
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:9850",
-        "http://127.0.0.1:9850",
-        "http://localhost:9848",
-        "http://127.0.0.1:9848",
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# 跨站与前端跨域由 Java 网关（:9991）统一处理，Python 内网服务不再重复添加 Access-Control-* 响应头
 
 
 @app.get("/health", summary="健康检测接口")

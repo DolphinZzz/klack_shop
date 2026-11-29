@@ -288,10 +288,15 @@ async def test_client_compat_routes_for_java_proxy_and_sz_pc(tmp_path):
             )
             assert bad_resp.status_code == 401
 
-            # 2. 初始空会话列表返回 {"items": []}
-            list_empty = await client.get("/internal/cs/client/sessions?limit=20", headers=valid_headers)
+            # 2. 初始空会话列表返回 {"items": []}，且携带 9850 Origin 时不重复下发 CORS 头
+            list_empty = await client.get(
+                "/internal/cs/client/sessions?limit=20",
+                headers={**valid_headers, "Origin": "http://localhost:9850"},
+            )
             assert list_empty.status_code == 200
             assert list_empty.json() == {"items": []}
+            assert "access-control-allow-origin" not in list_empty.headers
+            assert "access-control-allow-credentials" not in list_empty.headers
 
             # 3. 新建会话返回完整 CsSession JSON（支持空 body）
             create_resp = await client.post("/internal/cs/client/sessions", headers=valid_headers, json={})
