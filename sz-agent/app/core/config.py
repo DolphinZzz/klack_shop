@@ -24,6 +24,10 @@ class AppSettings(EnvSettings):
     host: str = Field(alias="APP_HOST", default="127.0.0.1")
     port: int = Field(alias="APP_PORT", default=8000)
     debug: bool = Field(alias="APP_DEBUG", default=True)
+    internal_secret: str = Field(
+        alias="AGENT_INTERNAL_SECRET",
+        default="kada-local-internal-secret",
+    )
 
 
 class DatabaseSettings(EnvSettings):

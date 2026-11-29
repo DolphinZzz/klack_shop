@@ -248,3 +248,101 @@ async def test_mvp_http_chat_threads_and_sse_flow(tmp_path):
         finally:
             fastapi_app.dependency_overrides.clear()
             await test_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_client_compat_routes_for_java_proxy_and_sz_pc(tmp_path):
+    """验证 /internal/cs/client/** 兼容透传路由对 Java 代理与 sz-pc 前端的契约兼容性。"""
+    from app.core.config import settings
+
+    db_file = tmp_path / "mvp_compat_test.db"
+    test_engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}", echo=False)
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    session_factory = async_sessionmaker(
+        test_engine, class_=AsyncSession, expire_on_commit=False, autoflush=False
+    )
+
+    async def override_get_session():
+        async with session_factory() as session:
+            yield session
+
+    checkpointer = MemorySaver()
+    agent = await init_customer_agent(checkpointer)
+    fastapi_app.state.agent = agent
+    fastapi_app.dependency_overrides[get_session] = override_get_session
+
+    secret = settings.app.internal_secret
+    valid_headers = {"X-Internal-Secret": secret, "X-User-Id": "1001"}
+
+    try:
+        transport = httpx.ASGITransport(app=fastapi_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. 缺少或错误的内网密钥必须返回 401
+            unauth_resp = await client.get("/internal/cs/client/sessions", headers={"X-User-Id": "1001"})
+            assert unauth_resp.status_code == 401
+            bad_resp = await client.get(
+                "/internal/cs/client/sessions",
+                headers={"X-Internal-Secret": "wrong-secret", "X-User-Id": "1001"},
+            )
+            assert bad_resp.status_code == 401
+
+            # 2. 初始空会话列表返回 {"items": []}
+            list_empty = await client.get("/internal/cs/client/sessions?limit=20", headers=valid_headers)
+            assert list_empty.status_code == 200
+            assert list_empty.json() == {"items": []}
+
+            # 3. 新建会话返回完整 CsSession JSON（支持空 body）
+            create_resp = await client.post("/internal/cs/client/sessions", headers=valid_headers, json={})
+            assert create_resp.status_code == 200
+            created = create_resp.json()
+            sid = created["id"]
+            assert created["user_id"] == 1001
+            assert created["title"] == "新会话"
+            assert created["status"] == "ACTIVE"
+            assert created["has_pending_interrupt"] is False
+
+            # 4. 发起流式对话应返回 meta -> token({"delta": ...}) -> done({"message_id": ..., "finish_reason": "stop"})
+            sse_resp = await client.post(
+                f"/internal/cs/client/sessions/{sid}/chat/stream",
+                headers=valid_headers,
+                json={"message": "你好", "force_ticket": False},
+            )
+            assert sse_resp.status_code == 200
+            frames = _parse_sse_frames(sse_resp.text)
+            assert frames[0][0] == "meta"
+            meta_obj = json.loads(frames[0][1].replace("'", '"')) if frames[0][1].startswith("{") else {}
+            assert meta_obj.get("session_id") == sid
+            assert any(ev == "token" for ev, _ in frames)
+            assert frames[-1][0] == "done"
+
+            # 5. 查询消息历史应返回 CsSessionMessagesResponse 且首句自动更新标题
+            hist_resp = await client.get(
+                f"/internal/cs/client/sessions/{sid}/messages",
+                headers=valid_headers,
+            )
+            assert hist_resp.status_code == 200
+            hist_data = hist_resp.json()
+            assert hist_data["session"]["title"] == "你好"
+            assert hist_data["pending_interrupt"] is None
+            assert [m["role"] for m in hist_data["messages"]] == ["user", "assistant"]
+
+            # 6. 跨用户流式请求应在开流前直接返回 404 JSON
+            cross_user_resp = await client.post(
+                f"/internal/cs/client/sessions/{sid}/chat/stream",
+                headers={"X-Internal-Secret": secret, "X-User-Id": "2002"},
+                json={"message": "你好"},
+            )
+            assert cross_user_resp.status_code == 404
+
+            # 7. 工单占位接口返回空分页 200
+            tickets_resp = await client.get(
+                "/internal/cs/client/tickets?page=1&limit=30",
+                headers=valid_headers,
+            )
+            assert tickets_resp.status_code == 200
+            assert tickets_resp.json()["items"] == []
+    finally:
+        fastapi_app.dependency_overrides.clear()
+        await test_engine.dispose()
