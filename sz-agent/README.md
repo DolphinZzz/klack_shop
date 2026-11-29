@@ -1,6 +1,8 @@
 # `sz-agent` 极简 MVP（参考 `hm-insurance` 风格重构）
 
 > 分支说明：当前分支 `refactor/agent-mvp` 将 `sz-agent` 精简为清晰直观、易于逐模块扩展的最小可运行版本（MVP），完整多端集成版保留在 `master` 分支随时查阅复用。
+>
+> **架构与代码执行流程详解**：请阅读 [MVP_GUIDE.md](./MVP_GUIDE.md)（包含启动生命周期、双入口流向、`astream_events(v3)` 逐行执行流程与下一步扩展指南）。
 
 ---
 
@@ -20,7 +22,9 @@ sz-agent/
 │   │   └── orchestrator.py          # StateGraph 主编排图（Command 直连跳转 + 待扩展占位节点）
 │   └── modules/
 │       ├── chat_thread/             # /api/v1/chat-threads：会话 CRUD + Checkpointer 历史读取
-│       └── chat/                    # /api/v1/chat：EventSourceResponse 流式 SSE 对话
+│       ├── chat/                    # /api/v1/chat：EventSourceResponse 流式 SSE 对话
+│       └── client_compat/           # /internal/cs/client/**：Java 网关与 sz-pc 兼容透传层
+├── MVP_GUIDE.md                     # 极简 MVP 架构设计、代码执行流程与扩展指南
 ├── tests/
 │   └── test_mvp.py                  # MVP 核心单测与接口集成测试
 └── docker-compose.yml               # 本地 PostgreSQL 18 + Milvus 编排
