@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   ChatDotRound,
   Close,
+  Delete,
   Headset,
   Plus,
   Promotion,
@@ -14,6 +15,7 @@ import {
 } from '@element-plus/icons-vue';
 import {
   createCsSessionApi,
+  deleteCsSessionApi,
   getCsSessionMessagesApi,
   listCsSessionsApi,
   streamCsChat,
@@ -45,6 +47,7 @@ const messages = ref<CsMessage[]>([]);
 const loadingSessions = ref(false);
 const loadingMessages = ref(false);
 const creatingSession = ref(false);
+const deletingSessionId = ref<string | null>(null);
 const isStreaming = ref(false);
 const resumingInterrupt = ref(false);
 const draftInput = ref('');
@@ -85,6 +88,7 @@ const resetWidgetState = () => {
   sessionMessagesReqSeq += 1;
   loadingSessions.value = false;
   loadingMessages.value = false;
+  deletingSessionId.value = null;
   sessions.value = [];
   currentSessionId.value = '';
   messages.value = [];
@@ -213,6 +217,58 @@ const handleSwitchSession = async (sessionId: string) => {
   abortActiveStream();
   currentSessionId.value = sessionId;
   await loadSessionMessages(sessionId);
+};
+
+const handleDeleteSession = async (target: CsSession) => {
+  if (deletingSessionId.value) return;
+  try {
+    await ElMessageBox.confirm(
+      `确定删除会话「${target.title || '新会话'}」吗？删除后聊天记录将无法恢复。`,
+      '删除会话',
+      {
+        confirmButtonText: '确认删除',
+        cancelButtonText: '取消',
+        type: 'warning'
+      }
+    );
+  } catch {
+    return;
+  }
+
+  deletingSessionId.value = target.id;
+  const isDeletingCurrent = target.id === currentSessionId.value;
+  if (isDeletingCurrent) {
+    abortActiveStream();
+    sessionMessagesReqSeq += 1;
+  }
+
+  try {
+    await deleteCsSessionApi(target.id);
+    sessions.value = sessions.value.filter(s => s.id !== target.id);
+    if (isDeletingCurrent) {
+      if (sessions.value.length > 0) {
+        currentSessionId.value = sessions.value[0].id;
+        await loadSessionMessages(sessions.value[0].id);
+      } else {
+        currentSessionId.value = '';
+        messages.value = [];
+        loadingMessages.value = false;
+      }
+    }
+    ElMessage.success('会话已删除');
+  } catch {
+    // http.ts handles toast
+  } finally {
+    deletingSessionId.value = null;
+  }
+};
+
+const handleDeleteCurrentSession = () => {
+  if (!currentSessionId.value) return;
+  const current = sessions.value.find(s => s.id === currentSessionId.value);
+  if (current) {
+    void handleDeleteSession(current);
+  }
 };
 
 const supersedePendingInterrupts = () => {
@@ -567,6 +623,7 @@ onBeforeUnmount(() => {
               size="small"
               class="kc-cs-session-select"
               :loading="loadingSessions"
+              :disabled="deletingSessionId !== null"
               placeholder="选择历史会话"
               @update:model-value="handleSwitchSession"
             >
@@ -575,12 +632,36 @@ onBeforeUnmount(() => {
                 :key="s.id"
                 :label="s.title || '新会话'"
                 :value="s.id"
-              />
+              >
+                <div class="kc-cs-session-option">
+                  <span class="kc-cs-session-option-title">{{ s.title || '新会话' }}</span>
+                  <button
+                    type="button"
+                    class="kc-cs-session-option-del"
+                    title="删除该会话"
+                    aria-label="删除该会话"
+                    :disabled="deletingSessionId !== null"
+                    @click.stop="handleDeleteSession(s)"
+                  >
+                    <el-icon><Delete /></el-icon>
+                  </button>
+                </div>
+              </el-option>
             </el-select>
             <button
               type="button"
+              class="kc-cs-delete-session-btn"
+              title="删除当前会话"
+              aria-label="删除当前会话"
+              :disabled="!currentSessionId || deletingSessionId !== null || creatingSession"
+              @click="handleDeleteCurrentSession"
+            >
+              <el-icon><Delete /></el-icon>
+            </button>
+            <button
+              type="button"
               class="kc-cs-new-session-btn"
-              :disabled="creatingSession"
+              :disabled="creatingSession || deletingSessionId !== null"
               @click="createNewSession"
             >
               <el-icon><Plus /></el-icon>
@@ -893,6 +974,32 @@ onBeforeUnmount(() => {
   background: var(--kc-bg-subtle);
 }
 
+.kc-cs-delete-session-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid var(--kc-border);
+  background: var(--kc-surface-muted);
+  color: var(--kc-text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
+}
+
+.kc-cs-delete-session-btn:hover:not(:disabled) {
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.kc-cs-delete-session-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .kc-cs-messages {
   flex: 1;
   min-height: 0;
@@ -1088,5 +1195,47 @@ onBeforeUnmount(() => {
 .kc-cs-drawer .el-drawer__body {
   padding: 0 !important;
   overflow: hidden;
+}
+
+.kc-cs-session-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.kc-cs-session-option-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kc-cs-session-option-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #9ca3af;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.kc-cs-session-option-del:hover:not(:disabled) {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.kc-cs-session-option-del:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 </style>

@@ -16,7 +16,7 @@ from app.modules.client_compat.router import router as client_compat_router
 configure_logging(settings.logging.level)
 logger = get_logger(__name__)
 
-
+# Checkpointer和底层连接池的生命周期也都交给FastAPI管理
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期管理：启动时初始化数据库连接、Checkpointer 与编译后的状态图。"""

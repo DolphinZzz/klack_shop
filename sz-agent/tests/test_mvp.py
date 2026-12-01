@@ -348,6 +348,33 @@ async def test_client_compat_routes_for_java_proxy_and_sz_pc(tmp_path):
             )
             assert tickets_resp.status_code == 200
             assert tickets_resp.json()["items"] == []
+
+            # 8. 跨用户删除会话返回 404，本人删除返回 200 并彻底清理会话与历史
+            cross_del = await client.delete(
+                f"/internal/cs/client/sessions/{sid}",
+                headers={"X-Internal-Secret": secret, "X-User-Id": "2002"},
+            )
+            assert cross_del.status_code == 404
+
+            owner_del = await client.delete(
+                f"/internal/cs/client/sessions/{sid}",
+                headers=valid_headers,
+            )
+            assert owner_del.status_code == 200
+            assert owner_del.json() == {"deleted": True, "session_id": sid}
+
+            list_after_del = await client.get(
+                "/internal/cs/client/sessions?limit=20",
+                headers=valid_headers,
+            )
+            assert list_after_del.status_code == 200
+            assert list_after_del.json() == {"items": []}
+
+            msg_after_del = await client.get(
+                f"/internal/cs/client/sessions/{sid}/messages",
+                headers=valid_headers,
+            )
+            assert msg_after_del.status_code == 404
     finally:
         fastapi_app.dependency_overrides.clear()
         await test_engine.dispose()

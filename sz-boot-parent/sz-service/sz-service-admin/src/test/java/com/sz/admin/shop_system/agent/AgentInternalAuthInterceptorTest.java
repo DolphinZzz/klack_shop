@@ -1,5 +1,6 @@
 package com.sz.admin.shop_system.agent;
 
+import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaIgnore;
 import cn.dev33.satoken.exception.SaTokenContextException;
 import cn.dev33.satoken.stp.StpUtil;
@@ -16,6 +17,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -117,5 +119,18 @@ class AgentInternalAuthInterceptorTest {
         MockHttpServletRequest errorReq = new MockHttpServletRequest("POST", "/error");
         errorReq.setDispatcherType(DispatcherType.ERROR);
         assertTrue(interceptor.preHandle(errorReq, new MockHttpServletResponse(), new Object()));
+    }
+
+    @Test
+    void clientCsController_deleteSessionCarriesSaCheckLoginDebounceIgnoreAndDeleteMapping() throws Exception {
+        Method deleteMethod = ClientCsController.class.getDeclaredMethod(
+                "deleteSession", String.class, HttpServletRequest.class);
+        DeleteMapping mapping = deleteMethod.getAnnotation(DeleteMapping.class);
+        assertNotNull(mapping);
+        assertArrayEquals(new String[]{"/sessions/{sessionId}"}, mapping.value());
+        SaCheckLogin login = deleteMethod.getAnnotation(SaCheckLogin.class);
+        assertNotNull(login);
+        assertEquals("shop_user", login.type());
+        assertTrue(deleteMethod.isAnnotationPresent(DebounceIgnore.class));
     }
 }

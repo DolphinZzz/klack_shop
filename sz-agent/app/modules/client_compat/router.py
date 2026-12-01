@@ -108,6 +108,18 @@ async def create_session_compat(
     return _to_cs_session(created)
 
 
+@router.delete("/sessions/{session_id}")
+async def delete_session_compat(
+    session_id: UUID,
+    user_id: Annotated[int, Header(alias="X-User-Id", gt=0)],
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """删除指定客服会话及其 Checkpointer 历史记忆（兼容 sz-pc 前端）。"""
+    await ChatThreadService(session, request.app.state.agent).remove(user_id, session_id)
+    return {"deleted": True, "session_id": str(session_id)}
+
+
 @router.get("/sessions/{session_id}/messages")
 async def list_session_messages_compat(
     session_id: UUID,

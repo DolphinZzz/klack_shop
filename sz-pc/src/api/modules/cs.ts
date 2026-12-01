@@ -32,6 +32,12 @@ export const createCsSessionApi = (data?: CreateCsSessionParams) => {
   return http.post<CsSession>('/client/cs/sessions', data ?? {});
 };
 
+export const deleteCsSessionApi = (sessionId: string) => {
+  return http.delete<{ deleted: boolean; session_id: string }>(
+    `/client/cs/sessions/${encodeURIComponent(sessionId)}`
+  );
+};
+
 export const getCsSessionMessagesApi = (sessionId: string) => {
   return http.get<CsSessionMessagesResponse>(`/client/cs/sessions/${encodeURIComponent(sessionId)}/messages`);
 };

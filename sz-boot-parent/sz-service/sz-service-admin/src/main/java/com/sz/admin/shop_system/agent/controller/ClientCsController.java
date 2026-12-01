@@ -14,6 +14,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -57,6 +58,21 @@ public class ClientCsController {
                 "/internal/cs/client/sessions",
                 request,
                 body,
+                currentClientIdentity());
+    }
+
+    @Operation(summary = "删除指定客服会话")
+    @SaCheckLogin(type = "shop_user")
+    @DebounceIgnore
+    @DeleteMapping("/sessions/{sessionId}")
+    public ResponseEntity<byte[]> deleteSession(@PathVariable String sessionId,
+                                                HttpServletRequest request) {
+        String safeSessionId = requireSafeSegment(sessionId);
+        return agentProxyService.forwardJson(
+                HttpMethod.DELETE,
+                "/internal/cs/client/sessions/" + safeSessionId,
+                request,
+                null,
                 currentClientIdentity());
     }
 
