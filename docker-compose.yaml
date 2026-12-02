@@ -9,7 +9,7 @@ services:
     environment:
       TZ: Asia/Shanghai
       MYSQL_ROOT_PASSWORD: ${MYSQL_PASSWORD:-123456}
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-library_system_sz_admin}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-klack_shop}
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
@@ -145,7 +145,7 @@ services:
       JAVA_OPTS: ${JAVA_OPTS:--Xms256m -Xmx768m}
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-library_system_sz_admin}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-klack_shop}
       MYSQL_USER: ${MYSQL_USER:-root}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:-123456}
       REDIS_HOST: redis
