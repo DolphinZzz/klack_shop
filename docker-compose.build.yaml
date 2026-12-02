@@ -1,0 +1,20 @@
+services:
+  sz-service-admin:
+    build:
+      context: ./sz-boot-parent
+      dockerfile: Dockerfile
+
+  sz-agent:
+    build:
+      context: ./sz-agent
+      dockerfile: Dockerfile
+
+  sz-admin:
+    build:
+      context: ./sz-admin
+      dockerfile: Dockerfile
+
+  sz-pc:
+    build:
+      context: ./sz-pc
+      dockerfile: Dockerfile

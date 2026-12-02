@@ -1,12 +1,24 @@
-# 使用官方的 Nginx 镜像作为基础镜像
-FROM nginx:1.27.3
-LABEL authors="sz"
+# syntax=docker/dockerfile:1.7
+FROM node:20-alpine AS builder
 
-# 将前端项目静态文件复制到容器中
-COPY ./dist /usr/share/nginx/sz-admin
+WORKDIR /app
 
-# 暴露 9800 端口
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --prefer-offline --no-audit
+
+COPY . .
+RUN npm run build-only
+
+FROM nginx:1.27-alpine
+
+RUN rm -f /etc/nginx/conf.d/default.conf
+COPY nginx/default.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder /app/dist /usr/share/nginx/sz-admin
+
 EXPOSE 9800
 
-# 启动 Nginx 服务
+HEALTHCHECK --interval=20s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -q -O /dev/null http://127.0.0.1:9800/ || exit 1
+
 CMD ["nginx", "-g", "daemon off;"]

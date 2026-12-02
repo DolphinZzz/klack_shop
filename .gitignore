@@ -2,3 +2,7 @@
 .superpowers/
 .DS_Store
 **/.DS_Store
+.env
+.env.deploy
+.env.prod
+

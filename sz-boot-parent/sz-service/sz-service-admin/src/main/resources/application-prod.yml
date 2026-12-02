@@ -1,7 +1,13 @@
 server:
   servlet:
-    context-path: /api/admin
+    context-path: ${SERVER_SERVLET_CONTEXT_PATH:/api}
   port: 9991
+sz:
+  payment:
+    timeout-minutes: 30
+    enable-wxpay: false
+    enable-alipay: false
+    enable-yue: true
 # 为了提高安全性，生产环境不建议使用*，需修改成指定的域名
 #sz:
 #  cors:

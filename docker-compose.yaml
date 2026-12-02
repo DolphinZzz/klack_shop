@@ -1,0 +1,269 @@
+name: klackcraft-mall
+
+services:
+  # ==================== 中间件基础设施 ====================
+  mysql:
+    image: mysql:8.4
+    container_name: klackcraft-mysql
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      MYSQL_ROOT_PASSWORD: ${MYSQL_PASSWORD:-123456}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-library_system_sz_admin}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=caching_sha2_password
+    ports:
+      - "${MYSQL_EXPORT_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 10
+    networks:
+      - klackcraft-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: klackcraft-redis
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-123456}"]
+    ports:
+      - "${REDIS_EXPORT_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"${REDIS_PASSWORD:-123456}\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - klackcraft-net
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: klackcraft-rabbitmq
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-admin}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-admin}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:-/}
+    ports:
+      - "${RABBITMQ_EXPORT_PORT:-5672}:5672"
+      - "${RABBITMQ_UI_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      start_period: 20s
+      retries: 5
+    networks:
+      - klackcraft-net
+
+  postgres:
+    image: postgres:18-alpine
+    container_name: klackcraft-postgres
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      POSTGRES_USER: ${POSTGRES_USER:-kada}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kada_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-kada_cs}
+    command:
+      - "postgres"
+      - "-c"
+      - "logging_collector=on"
+      - "-c"
+      - "log_directory=/var/log/postgresql"
+      - "-c"
+      - "log_filename=postgresql-%Y-%m-%d.log"
+    ports:
+      - "${POSTGRES_EXPORT_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-kada} -d ${POSTGRES_DB:-kada_cs}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - klackcraft-net
+
+  milvus:
+    image: milvusdb/milvus:v2.4.15
+    container_name: klackcraft-milvus
+    restart: unless-stopped
+    command: ["milvus", "run", "standalone"]
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/embedEtcd.yaml
+      COMMON_STORAGETYPE: local
+    ports:
+      - "${MILVUS_EXPORT_PORT:-19530}:19530"
+      - "${MILVUS_METRICS_PORT:-9091}:9091"
+    volumes:
+      - milvus_data:/var/lib/milvus
+      - ./sz-agent/docker/milvus/embedEtcd.yaml:/milvus/configs/embedEtcd.yaml:ro
+      - ./sz-agent/docker/milvus/user.yaml:/milvus/configs/user.yaml:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 15s
+      start_period: 60s
+      timeout: 10s
+      retries: 5
+    networks:
+      - klackcraft-net
+
+  # ==================== 业务应用服务 ====================
+  sz-service-admin:
+    image: ghcr.io/${GHCR_OWNER:-dolphinzzz}/${GHCR_REPO:-klack_shop}/sz-service-admin:${IMAGE_TAG:-latest}
+    container_name: klackcraft-java-admin
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      SPRING_PROFILES_ACTIVE: prod
+      SERVER_SERVLET_CONTEXT_PATH: /api
+      JAVA_OPTS: ${JAVA_OPTS:--Xms256m -Xmx768m}
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-library_system_sz_admin}
+      MYSQL_USER: ${MYSQL_USER:-root}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-123456}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_DATABASE: ${REDIS_DATABASE:-0}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-123456}
+      MQ_ENABLED: ${MQ_ENABLED:-true}
+      MQ_TYPE: ${MQ_TYPE:-rabbitmq}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-admin}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-admin}
+      RABBITMQ_VHOST: ${RABBITMQ_VHOST:-/}
+      SA_TOKEN_JWT_SECRET: ${SA_TOKEN_JWT_SECRET:-change-this-jwt-secret-in-production}
+      OSS_PROVIDER: ${OSS_PROVIDER:-MINIO}
+      OSS_ENDPOINT: ${OSS_ENDPOINT:-127.0.0.1:9000}
+      OSS_ACCESS_KEY: ${OSS_ACCESS_KEY:-minioadmin}
+      OSS_SECRET_KEY: ${OSS_SECRET_KEY:-minioadmin}
+      OSS_BUCKET_NAME: ${OSS_BUCKET_NAME:-klackcraft}
+      OSS_DOMAIN: ${OSS_DOMAIN:-http://127.0.0.1:9000}
+      OSS_NAMING: ${OSS_NAMING:-original}
+      OSS_SCHEME: ${OSS_SCHEME:-http}
+      AGENT_BASE_URL: http://sz-agent:8000
+      AGENT_INTERNAL_SECRET: ${AGENT_INTERNAL_SECRET:-change-this-internal-secret}
+    ports:
+      - "${JAVA_PORT:-9991}:9991"
+    volumes:
+      - java_logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9991/api/actuator/health"]
+      interval: 20s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+    networks:
+      - klackcraft-net
+
+  sz-agent:
+    image: ghcr.io/${GHCR_OWNER:-dolphinzzz}/${GHCR_REPO:-klack_shop}/sz-agent:${IMAGE_TAG:-latest}
+    container_name: klackcraft-agent
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      milvus:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      APP_HOST: 0.0.0.0
+      APP_PORT: "8000"
+      APP_DEBUG: "false"
+      LOGGING_LEVEL: ${LOGGING_LEVEL:-INFO}
+      POSTGRES_DSN: postgresql+asyncpg://${POSTGRES_USER:-kada}:${POSTGRES_PASSWORD:-kada_pass}@postgres:5432/${POSTGRES_DB:-kada_cs}
+      AGENT_INTERNAL_SECRET: ${AGENT_INTERNAL_SECRET:-change-this-internal-secret}
+      JAVA_INTERNAL_BASE_URL: http://sz-service-admin:9991/api
+      JAVA_INTERNAL_TIMEOUT_SECONDS: ${JAVA_INTERNAL_TIMEOUT_SECONDS:-15}
+      MILVUS_URI: http://milvus:19530
+      MILVUS_COLLECTION: ${MILVUS_COLLECTION:-kada_cs_kb_chunks}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      DASHSCOPE_BASE_URL: ${DASHSCOPE_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      QWEN_EMBEDDING_MODEL: ${QWEN_EMBEDDING_MODEL:-text-embedding-v4}
+      QWEN_EMBEDDING_DIMENSIONS: ${QWEN_EMBEDDING_DIMENSIONS:-1024}
+      RAG_RERANK_MODEL: ${RAG_RERANK_MODEL:-gte-rerank-v2}
+      RAG_RERANK_URL: ${RAG_RERANK_URL:-https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank}
+      MINERU_MODE: ${MINERU_MODE:-cloud_api}
+      MINERU_API_TOKEN: ${MINERU_API_TOKEN:-}
+      MINERU_BASE_URL: ${MINERU_BASE_URL:-https://mineru.net/api/v4}
+      KB_STORAGE_DIR: /app/storage/kb_docs
+      KNOWLEDGE_DOCS_DIR: /app/knowledge_docs
+    ports:
+      - "${AGENT_PORT:-8000}:8000"
+    volumes:
+      - agent_kb_storage:/app/storage/kb_docs
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 20s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    networks:
+      - klackcraft-net
+
+  sz-admin:
+    image: ghcr.io/${GHCR_OWNER:-dolphinzzz}/${GHCR_REPO:-klack_shop}/sz-admin:${IMAGE_TAG:-latest}
+    container_name: klackcraft-admin-web
+    restart: unless-stopped
+    depends_on:
+      sz-service-admin:
+        condition: service_healthy
+    ports:
+      - "${ADMIN_PORT:-9800}:9800"
+    networks:
+      - klackcraft-net
+
+  sz-pc:
+    image: ghcr.io/${GHCR_OWNER:-dolphinzzz}/${GHCR_REPO:-klack_shop}/sz-pc:${IMAGE_TAG:-latest}
+    container_name: klackcraft-pc-web
+    restart: unless-stopped
+    depends_on:
+      sz-service-admin:
+        condition: service_healthy
+    ports:
+      - "${PC_PORT:-9850}:9850"
+    networks:
+      - klackcraft-net
+
+networks:
+  klackcraft-net:
+    driver: bridge
+
+volumes:
+  mysql_data:
+  redis_data:
+  rabbitmq_data:
+  postgres_data:
+  milvus_data:
+  agent_kb_storage:
+  java_logs:

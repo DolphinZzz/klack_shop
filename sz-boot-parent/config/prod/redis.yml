@@ -3,10 +3,10 @@ spring:
   data:
     redis:
       #单机配置
-      host: 127.0.0.1
-      port: 6379
+      host: ${REDIS_HOST:redis}
+      port: ${REDIS_PORT:6379}
       # 数据索引
-      database: 0
+      database: ${REDIS_DATABASE:0}
       # 连接超时时间（毫秒）
       timeout: 50000
       ###连接池配置###
@@ -20,7 +20,7 @@ spring:
           max-idle: 30
           # 连接池中的最小空闲连接
           min-idle: 10
-      password: 123456
+      password: ${REDIS_PASSWORD:123456}
 
 # 开启redis监听
 redis:

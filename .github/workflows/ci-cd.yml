@@ -1,0 +1,332 @@
+name: KlackCraft CI/CD (GHCR + Docker Compose)
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+    inputs:
+      build_all:
+        description: "是否强制全量测试并打包发布全部 4 个镜像"
+        required: true
+        default: true
+        type: boolean
+      deploy:
+        description: "打包完成后是否执行 CD 自动部署到服务器（需提前配置服务器 Secret）"
+        required: true
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  detect-changes:
+    name: 变更检测与构建矩阵生成
+    runs-on: ubuntu-latest
+    outputs:
+      java: ${{ steps.compute.outputs.java }}
+      agent: ${{ steps.compute.outputs.agent }}
+      admin: ${{ steps.compute.outputs.admin }}
+      pc: ${{ steps.compute.outputs.pc }}
+      has_changes: ${{ steps.compute.outputs.has_changes }}
+      matrix: ${{ steps.compute.outputs.matrix }}
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 识别子项目目录变更
+        id: filter
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            java:
+              - 'sz-boot-parent/**'
+            agent:
+              - 'sz-agent/**'
+            admin:
+              - 'sz-admin/**'
+            pc:
+              - 'sz-pc/**'
+
+      - name: 计算测试与镜像打包矩阵
+        id: compute
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          INPUT_BUILD_ALL: ${{ inputs.build_all }}
+          F_JAVA: ${{ steps.filter.outputs.java }}
+          F_AGENT: ${{ steps.filter.outputs.agent }}
+          F_ADMIN: ${{ steps.filter.outputs.admin }}
+          F_PC: ${{ steps.filter.outputs.pc }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          event_name = os.environ.get("EVENT_NAME", "")
+          ref = os.environ.get("GITHUB_REF", "")
+          build_all_input = os.environ.get("INPUT_BUILD_ALL", "false").lower() == "true"
+          force_all = ref.startswith("refs/tags/v") or (
+              event_name == "workflow_dispatch" and build_all_input
+          )
+
+          java_changed = force_all or os.environ.get("F_JAVA") == "true"
+          agent_changed = force_all or os.environ.get("F_AGENT") == "true"
+          admin_changed = force_all or os.environ.get("F_ADMIN") == "true"
+          pc_changed = force_all or os.environ.get("F_PC") == "true"
+
+          targets = []
+          if java_changed:
+              targets.append({
+                  "name": "sz-service-admin",
+                  "context": "sz-boot-parent",
+                  "dockerfile": "sz-boot-parent/Dockerfile",
+                  "image_name": "sz-service-admin",
+              })
+          if agent_changed:
+              targets.append({
+                  "name": "sz-agent",
+                  "context": "sz-agent",
+                  "dockerfile": "sz-agent/Dockerfile",
+                  "image_name": "sz-agent",
+              })
+          if admin_changed:
+              targets.append({
+                  "name": "sz-admin",
+                  "context": "sz-admin",
+                  "dockerfile": "sz-admin/Dockerfile",
+                  "image_name": "sz-admin",
+              })
+          if pc_changed:
+              targets.append({
+                  "name": "sz-pc",
+                  "context": "sz-pc",
+                  "dockerfile": "sz-pc/Dockerfile",
+                  "image_name": "sz-pc",
+              })
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          with open(out_path, "a", encoding="utf-8") as fh:
+              fh.write(f"java={'true' if java_changed else 'false'}\n")
+              fh.write(f"agent={'true' if agent_changed else 'false'}\n")
+              fh.write(f"admin={'true' if admin_changed else 'false'}\n")
+              fh.write(f"pc={'true' if pc_changed else 'false'}\n")
+              fh.write(f"has_changes={'true' if targets else 'false'}\n")
+              fh.write(f"matrix={json.dumps(targets, ensure_ascii=False)}\n")
+          PY
+
+  ci-java:
+    name: CI · Java 后端测试
+    needs: detect-changes
+    if: needs.detect-changes.outputs.java == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 JDK 21 与配置 Maven 缓存
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: sz-boot-parent/pom.xml
+      - name: 运行 Java 单元测试
+        run: |
+          mvn -B -f sz-boot-parent/pom.xml \
+            -pl sz-service/sz-service-admin -am test \
+            -DskipTests=false \
+            -Dsurefire.failIfNoSpecifiedTests=false \
+            -Dtest='!*LiveVerificationTest,!*BatchGenerateTest'
+
+  ci-agent:
+    name: CI · Python Agent 测试
+    needs: detect-changes
+    if: needs.detect-changes.outputs.agent == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 uv 与 Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "sz-agent/uv.lock"
+      - name: 安装依赖并运行 Pytest
+        working-directory: sz-agent
+        run: |
+          uv sync --frozen
+          uv run pytest -v
+
+  ci-admin:
+    name: CI · 管理后台构建校验
+    needs: detect-changes
+    if: needs.detect-changes.outputs.admin == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 Node 20 与配置 npm 缓存
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: sz-admin/package-lock.json
+      - name: 安装依赖并执行生产构建
+        working-directory: sz-admin
+        run: |
+          npm ci
+          npm run build-only
+
+  ci-pc:
+    name: CI · 商城 PC 端构建校验
+    needs: detect-changes
+    if: needs.detect-changes.outputs.pc == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 Node 20 与配置 npm 缓存
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: sz-pc/package-lock.json
+      - name: 安装依赖、类型检查并构建
+        working-directory: sz-pc
+        run: |
+          npm ci
+          npm run type-check
+          npm run build
+
+  build-and-push:
+    name: Build & Push · ${{ matrix.name }}
+    needs: [detect-changes, ci-java, ci-agent, ci-admin, ci-pc]
+    if: >-
+      github.event_name != 'pull_request' &&
+      needs.detect-changes.outputs.has_changes == 'true' &&
+      !cancelled() &&
+      (needs.ci-java.result == 'success' || needs.ci-java.result == 'skipped') &&
+      (needs.ci-agent.result == 'success' || needs.ci-agent.result == 'skipped') &&
+      (needs.ci-admin.result == 'success' || needs.ci-admin.result == 'skipped') &&
+      (needs.ci-pc.result == 'success' || needs.ci-pc.result == 'skipped')
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.detect-changes.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 生成全小写 GHCR 仓库命名空间
+        id: prep
+        run: |
+          echo "repo_lower=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: 安装 Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 生成镜像标签与 OCI 元数据
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ steps.prep.outputs.repo_lower }}/${{ matrix.image_name }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: 构建并推送多阶段 Docker 镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  deploy:
+    name: CD · 部署到服务器
+    needs: [detect-changes, build-and-push]
+    if: >-
+      !cancelled() &&
+      needs.build-and-push.result == 'success' &&
+      (
+        github.ref == 'refs/heads/master' ||
+        startsWith(github.ref, 'refs/tags/v') ||
+        (github.event_name == 'workflow_dispatch' && inputs.deploy)
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检查服务器部署 Secret 是否已配置
+        id: check-secrets
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          if [ -n "$SERVER_HOST" ] && [ -n "$SERVER_USER" ] && [ -n "$SERVER_SSH_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "未配置 SERVER_HOST / SERVER_USER / SERVER_SSH_KEY，跳过自动部署阶段（镜像已成功推送至 GHCR）。"
+          fi
+
+      - name: 同步编排文件到目标服务器
+        if: steps.check-secrets.outputs.enabled == 'true'
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || 22 }}
+          source: "docker-compose.yaml,sz-agent/docker/milvus"
+          target: ${{ secrets.DEPLOY_DIR || '/opt/klackcraft' }}
+
+      - name: 远程拉取 GHCR 最新镜像并滚动重启服务
+        if: steps.check-secrets.outputs.enabled == 'true'
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          DEPLOY_DIR: ${{ secrets.DEPLOY_DIR || '/opt/klackcraft' }}
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GHCR_PULL_TOKEN || secrets.GITHUB_TOKEN }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || 22 }}
+          envs: DEPLOY_DIR,GHCR_ACTOR,GHCR_TOKEN
+          script: |
+            set -e
+            mkdir -p "$DEPLOY_DIR"
+            cd "$DEPLOY_DIR"
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
+            COMPOSE_ENV_ARGS=""
+            if [ -f .env ]; then
+              COMPOSE_ENV_ARGS="--env-file .env"
+            fi
+            docker compose $COMPOSE_ENV_ARGS -f docker-compose.yaml pull
+            docker compose $COMPOSE_ENV_ARGS -f docker-compose.yaml up -d --remove-orphans
+            docker image prune -f
