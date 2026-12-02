@@ -30,6 +30,7 @@ import type {
   CsStreamHandlers
 } from '@/api/types/cs';
 import { useAuthStore } from '@/stores/modules/auth';
+import { renderChatMarkdown } from '@/utils/markdown';
 import ChatMessageCards from './ChatMessageCards.vue';
 import MyTicketPanel from './MyTicketPanel.vue';
 
@@ -696,7 +697,14 @@ onBeforeUnmount(() => {
               :class="msg.role === 'user' ? 'is-user' : 'is-assistant'"
             >
               <div class="kc-cs-bubble">
-                <div v-if="msg.content" class="kc-cs-msg-text">{{ msg.content }}</div>
+                <template v-if="msg.content">
+                  <div v-if="msg.role === 'user'" class="kc-cs-msg-text">{{ msg.content }}</div>
+                  <div
+                    v-else
+                    class="kc-cs-markdown"
+                    v-html="renderChatMarkdown(msg.content)"
+                  />
+                </template>
                 <div v-else-if="msg.streaming" class="kc-cs-typing">
                   <span /><span /><span />
                 </div>
@@ -1105,6 +1113,146 @@ onBeforeUnmount(() => {
 
 .kc-cs-msg-text {
   white-space: pre-wrap;
+}
+
+.kc-cs-markdown {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--kc-text);
+  word-break: break-word;
+
+  :deep(> *:first-child) {
+    margin-top: 0;
+  }
+
+  :deep(> *:last-child) {
+    margin-bottom: 0;
+  }
+
+  :deep(h1),
+  :deep(h2),
+  :deep(h3),
+  :deep(h4) {
+    margin: 10px 0 6px;
+    font-weight: 700;
+    line-height: 1.4;
+    color: var(--kc-text);
+  }
+
+  :deep(h1) {
+    font-size: 15px;
+  }
+
+  :deep(h2) {
+    font-size: 14px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--kc-border);
+  }
+
+  :deep(h3),
+  :deep(h4) {
+    font-size: 13.5px;
+  }
+
+  :deep(p) {
+    margin: 6px 0;
+  }
+
+  :deep(ul),
+  :deep(ol) {
+    margin: 6px 0;
+    padding-left: 18px;
+  }
+
+  :deep(li) {
+    margin: 3px 0;
+  }
+
+  :deep(strong) {
+    font-weight: 600;
+    color: var(--kc-text);
+  }
+
+  :deep(blockquote) {
+    margin: 8px 0;
+    padding: 6px 10px;
+    border-left: 3px solid var(--kc-accent);
+    background: var(--kc-surface-muted);
+    border-radius: 0 6px 6px 0;
+    color: var(--kc-text-secondary);
+  }
+
+  :deep(hr) {
+    border: none;
+    border-top: 1px solid var(--kc-border);
+    margin: 10px 0;
+  }
+
+  :deep(code) {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--kc-surface-muted);
+  }
+
+  :deep(pre) {
+    margin: 8px 0;
+    padding: 8px 10px;
+    overflow-x: auto;
+    border-radius: 8px;
+    background: var(--kc-surface-muted);
+    border: 1px solid var(--kc-border);
+
+    code {
+      padding: 0;
+      background: transparent;
+    }
+  }
+
+  :deep(a) {
+    color: var(--kc-accent);
+    text-decoration: underline;
+  }
+
+  :deep(.kc-md-table-wrap) {
+    margin: 8px 0;
+    overflow-x: auto;
+    border: 1px solid var(--kc-border);
+    border-radius: 8px;
+    background: var(--kc-surface);
+  }
+
+  :deep(table) {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  :deep(th),
+  :deep(td) {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--kc-border);
+    border-right: 1px solid var(--kc-border);
+    text-align: left;
+    vertical-align: top;
+  }
+
+  :deep(th:last-child),
+  :deep(td:last-child) {
+    border-right: none;
+  }
+
+  :deep(tbody tr:last-child td) {
+    border-bottom: none;
+  }
+
+  :deep(th) {
+    font-weight: 600;
+    background: var(--kc-surface-muted);
+    white-space: nowrap;
+  }
 }
 
 .kc-cs-typing {

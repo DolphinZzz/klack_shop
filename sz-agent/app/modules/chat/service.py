@@ -36,6 +36,8 @@ class ChatService:
                 continue
             data = event["params"]["data"][0]
             if isinstance(data, AIMessage):
+                if getattr(data, "tool_calls", None):
+                    continue
                 text = getattr(data, "text", None) or (
                     data.content if isinstance(data.content, str) else ""
                 )

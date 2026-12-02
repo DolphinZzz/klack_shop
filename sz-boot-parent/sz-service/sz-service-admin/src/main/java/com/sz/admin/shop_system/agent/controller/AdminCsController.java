@@ -186,6 +186,38 @@ public class AdminCsController {
                 currentAdminIdentity());
     }
 
+    @Operation(summary = "管理端查看知识库文档父子分片与 Metadata 详情")
+    @SaCheckLogin
+    @SaCheckPermission("cs.kb.query_table")
+    @DebounceIgnore
+    @GetMapping("/kb/documents/{docId}/chunks")
+    public ResponseEntity<byte[]> getKbDocumentChunks(@PathVariable String docId,
+                                                      HttpServletRequest request) {
+        String safeDocId = requireSafeSegment(docId);
+        return agentProxyService.forwardJson(
+                HttpMethod.GET,
+                "/internal/cs/admin/kb/documents/" + safeDocId + "/chunks",
+                request,
+                null,
+                currentAdminIdentity());
+    }
+
+    @Operation(summary = "管理端查看知识库文档解析优化后的 Markdown 文本")
+    @SaCheckLogin
+    @SaCheckPermission("cs.kb.query_table")
+    @DebounceIgnore
+    @GetMapping("/kb/documents/{docId}/markdown")
+    public ResponseEntity<byte[]> getKbDocumentMarkdown(@PathVariable String docId,
+                                                        HttpServletRequest request) {
+        String safeDocId = requireSafeSegment(docId);
+        return agentProxyService.forwardJson(
+                HttpMethod.GET,
+                "/internal/cs/admin/kb/documents/" + safeDocId + "/markdown",
+                request,
+                null,
+                currentAdminIdentity());
+    }
+
     private ProxyIdentity currentAdminIdentity() {
         LoginUser loginUser = LoginUtils.getLoginUser();
         CommonResponseEnum.INVALID_TOKEN.assertNull(loginUser);

@@ -45,6 +45,7 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
 async def init_database() -> None:
     """校验数据库连通性并幂等创建 MVP 所需的业务表。"""
     import app.modules.chat_thread.models  # noqa: F401 - 确保 ORM 表注册到 Base.metadata
+    import app.rag.models  # noqa: F401 - 确保 RAG 文档与父子分块表注册到 Base.metadata
 
     async with engine.begin() as conn:
         await conn.execute(text("SELECT 1"))

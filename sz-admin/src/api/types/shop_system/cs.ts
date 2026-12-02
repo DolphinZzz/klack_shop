@@ -94,10 +94,80 @@ export interface KbDocumentRow {
   mineru_mode?: string | null;
   status: KbDocumentStatus | string;
   chunk_count: number;
+  parent_chunk_count?: number;
+  child_chunk_count?: number;
   error_msg?: string | null;
   uploaded_by?: number | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface KbChunkMetadata {
+  source: string;
+  filename: string;
+  page: number;
+  chunk_id: string;
+  chunk_index: number;
+  total_chunks: number;
+  chunk_size: number;
+}
+
+export interface KbChildChunkRow {
+  id: string;
+  parent_id: string;
+  doc_id: string;
+  product_id?: number | null;
+  clause_name: string;
+  category: string;
+  section_path: string[];
+  content: string;
+  metadata: KbChunkMetadata;
+  created_at: string;
+}
+
+export interface KbParentChunkRow {
+  id: string;
+  doc_id: string;
+  product_id?: number | null;
+  clause_name: string;
+  category: string;
+  section_path: string[];
+  content: string;
+  child_count: number;
+  metadata: KbChunkMetadata;
+  children: KbChildChunkRow[];
+  created_at: string;
+}
+
+export type KbChunksViewMode = 'tree' | 'parent' | 'child';
+
+export interface KbDocumentChunksQuery {
+  view?: KbChunksViewMode;
+  parent_id?: string;
+  keyword?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface KbDocumentChunksResponse {
+  document: KbDocumentRow;
+  view: KbChunksViewMode;
+  current: number;
+  limit: number;
+  total: number;
+  total_page: number;
+  parent_total: number;
+  child_total: number;
+  parent_chunks: KbParentChunkRow[];
+  child_chunks: KbChildChunkRow[];
+}
+
+export interface KbDocumentMarkdownResponse {
+  doc_id: string;
+  title: string;
+  filename?: string | null;
+  source_type: 'optimized' | 'raw' | 'none' | string;
+  markdown: string;
 }
 
 export interface KbDocumentPageRaw {

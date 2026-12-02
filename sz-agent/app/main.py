@@ -11,6 +11,7 @@ from app.core.logging import configure_logging, get_logger
 from app.modules.chat.router import router as chat_router
 from app.modules.chat_thread.router import router as chat_thread_router
 from app.modules.client_compat.router import router as client_compat_router
+from app.modules.kb_admin.router import router as kb_admin_router
 
 # 初始化全局控制台日志
 configure_logging(settings.logging.level)
@@ -34,6 +35,8 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         logger.info("应用关闭中...")
+        from app.rag import close_rag
+        close_rag()
         await close_database()
         await close_checkpointer()
 
@@ -69,6 +72,7 @@ def handle_application_error(request: Request, exc: ApplicationError) -> JSONRes
 app.include_router(chat_router)
 app.include_router(chat_thread_router)
 app.include_router(client_compat_router)
+app.include_router(kb_admin_router)
 
 
 if __name__ == "__main__":

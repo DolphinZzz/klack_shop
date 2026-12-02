@@ -58,6 +58,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mockStatic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -478,15 +479,17 @@ class AgentProxyServiceTest {
         }
         assertEquals(8, clientEndpoints);
 
-        Map<String, String> expectedAdminPermissions = Map.of(
-                "listTickets", "cs.ticket.query_table",
-                "getTicketDetail", "cs.ticket.query_table",
-                "replyTicket", "cs.ticket.reply",
-                "closeTicket", "cs.ticket.close",
-                "listKbDocuments", "cs.kb.query_table",
-                "uploadKbDocument", "cs.kb.upload",
-                "reindexKbDocument", "cs.kb.upload",
-                "deleteKbDocument", "cs.kb.delete");
+        Map<String, String> expectedAdminPermissions = Map.ofEntries(
+                Map.entry("listTickets", "cs.ticket.query_table"),
+                Map.entry("getTicketDetail", "cs.ticket.query_table"),
+                Map.entry("replyTicket", "cs.ticket.reply"),
+                Map.entry("closeTicket", "cs.ticket.close"),
+                Map.entry("listKbDocuments", "cs.kb.query_table"),
+                Map.entry("uploadKbDocument", "cs.kb.upload"),
+                Map.entry("reindexKbDocument", "cs.kb.upload"),
+                Map.entry("deleteKbDocument", "cs.kb.delete"),
+                Map.entry("getKbDocumentChunks", "cs.kb.query_table"),
+                Map.entry("getKbDocumentMarkdown", "cs.kb.query_table"));
 
         int adminEndpoints = 0;
         for (Method method : AdminCsController.class.getDeclaredMethods()) {
@@ -510,7 +513,7 @@ class AgentProxyServiceTest {
             assertNotNull(expectedPerm, () -> "Unexpected admin endpoint method: " + method.getName());
             assertArrayEquals(new String[]{expectedPerm}, perm.value());
         }
-        assertEquals(8, adminEndpoints);
+        assertEquals(10, adminEndpoints);
     }
 
     @Test
@@ -555,6 +558,44 @@ class AgentProxyServiceTest {
         assertFalse(encodedAdminName.contains("+"));
         assertTrue(encodedAdminName.contains("%20"));
         assertEquals("客服 主管", java.net.URLDecoder.decode(encodedAdminName, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void adminCsController_forwardsKbChunksQueryWithTrustedIdentity() throws Exception {
+        HttpServer server = startStubServer();
+        AtomicReference<String> capturedQuery = new AtomicReference<>();
+        Map<String, List<String>> capturedHeaders = new ConcurrentHashMap<>();
+        server.createContext("/internal/cs/admin/kb/documents/doc-123/chunks", exchange -> {
+            capturedQuery.set(exchange.getRequestURI().getRawQuery());
+            exchange.getRequestHeaders().forEach((k, v) -> capturedHeaders.put(k.toLowerCase(), List.copyOf(v)));
+            byte[] resp = "{\"view\":\"tree\",\"parent_chunks\":[]}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, resp.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(resp);
+            }
+        });
+
+        AgentProxyService proxyService = new AgentProxyService(createProperties(server));
+        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new AdminCsController(proxyService)).build();
+
+        LoginUser loginUser = new LoginUser();
+        BaseUserInfo userInfo = new BaseUserInfo();
+        userInfo.setId(12L);
+        userInfo.setUsername("kb_admin");
+        loginUser.setUserInfo(userInfo);
+
+        try (MockedStatic<LoginUtils> loginUtilsMock = mockStatic(LoginUtils.class)) {
+            loginUtilsMock.when(LoginUtils::getLoginUser).thenReturn(loginUser);
+
+            mockMvc.perform(get("/admin/cs/kb/documents/doc-123/chunks?view=tree&page=1&limit=10"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.view").value("tree"));
+        }
+
+        assertEquals("view=tree&page=1&limit=10", capturedQuery.get());
+        assertEquals(List.of("12"), capturedHeaders.get("x-admin-id"));
+        assertEquals(List.of("kada-trusted-secret-2026"), capturedHeaders.get("x-internal-secret"));
     }
 
     @Test

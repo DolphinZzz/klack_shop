@@ -10,6 +10,9 @@ import type {
   CsTicketQuery,
   CsTicketSummary,
   KbDeleteResult,
+  KbDocumentChunksQuery,
+  KbDocumentChunksResponse,
+  KbDocumentMarkdownResponse,
   KbDocumentPageRaw,
   KbDocumentQuery,
   KbDocumentRow,
@@ -220,4 +223,22 @@ export const reindexKbDocumentApi = async (docId: string, payload?: KbReindexDTO
 export const deleteKbDocumentApi = async (docId: string): Promise<KbDeleteResult> => {
   const res = await http.delete<KbDeleteResult>(ADMIN_MODULE + `/admin/cs/kb/documents/${encodeURIComponent(docId)}`);
   return unwrapRaw<KbDeleteResult>(res);
+};
+
+export const getKbDocumentChunksApi = async (
+  docId: string,
+  params: KbDocumentChunksQuery = {}
+): Promise<KbDocumentChunksResponse> => {
+  const res = await http.get<KbDocumentChunksResponse>(
+    ADMIN_MODULE + `/admin/cs/kb/documents/${encodeURIComponent(docId)}/chunks`,
+    compactQueryParams(params)
+  );
+  return unwrapRaw<KbDocumentChunksResponse>(res);
+};
+
+export const getKbDocumentMarkdownApi = async (docId: string): Promise<KbDocumentMarkdownResponse> => {
+  const res = await http.get<KbDocumentMarkdownResponse>(
+    ADMIN_MODULE + `/admin/cs/kb/documents/${encodeURIComponent(docId)}/markdown`
+  );
+  return unwrapRaw<KbDocumentMarkdownResponse>(res);
 };

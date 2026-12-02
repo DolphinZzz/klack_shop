@@ -5,6 +5,7 @@ from langgraph.constants import END, START
 from langgraph.graph import StateGraph
 from langgraph.types import Command
 
+from .after_sales_advisor import init_after_sales_advisor
 from .chitchat import init_chitchat_agent
 from .intent_router import router
 from .schemas import CustomerAgentState
@@ -72,15 +73,6 @@ def recommend_order_node(state: CustomerAgentState) -> dict:
     }
 
 
-def after_sales_node(state: CustomerAgentState) -> dict:
-    """订单物流与售后咨询占位节点（后续在此接入订单查询与法规 RAG 检索）。"""
-    return {
-        "messages": [
-            AIMessage(content="订单物流与售后法规咨询功能正在扩展中，后续将接入订单查询与知识库 RAG~")
-        ]
-    }
-
-
 def human_handoff_node(state: CustomerAgentState) -> dict:
     """转人工客服占位节点（后续在此接入人工工单创建与流转）。"""
     return {"messages": [AIMessage(content="转人工客服工单功能正在扩展中，请稍候~")]}
@@ -104,7 +96,7 @@ async def init_customer_agent(checkpointer):
     builder.add_node("route", route_node)
     builder.add_node("chitchat", init_chitchat_agent())
     builder.add_node("recommend_order", recommend_order_node)
-    builder.add_node("after_sales", after_sales_node)
+    builder.add_node("after_sales", await init_after_sales_advisor())
     builder.add_node("human_handoff", human_handoff_node)
     builder.add_node("fallback", fallback_node)
 

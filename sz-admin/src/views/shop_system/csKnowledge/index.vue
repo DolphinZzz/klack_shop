@@ -20,9 +20,31 @@
         </div>
       </template>
 
+      <template #chunkCount="{ row }">
+        <el-button
+          v-if="(row.parent_chunk_count ?? 0) > 0 || (row.chunk_count ?? 0) > 0"
+          type="primary"
+          link
+          @click="openChunkViewer(row)"
+        >
+          父 {{ row.parent_chunk_count ?? 0 }} / 子 {{ row.child_chunk_count ?? row.chunk_count ?? 0 }}
+        </el-button>
+        <span v-else>-</span>
+      </template>
+
       <template #operation="{ row }">
         <el-button
-          v-if="row.status === 'FAILED'"
+          v-if="row.status === 'INDEXED' || (row.chunk_count ?? 0) > 0"
+          v-auth="'cs.kb.query_table'"
+          type="primary"
+          link
+          :icon="View"
+          @click="openChunkViewer(row)"
+        >
+          查看切片
+        </el-button>
+        <el-button
+          v-if="row.status === 'FAILED' || row.status === 'INDEXED'"
           v-auth="'cs.kb.upload'"
           type="primary"
           link
@@ -31,7 +53,7 @@
           :disabled="reindexingId === row.id || deletingId === row.id"
           @click="handleReindex(row)"
         >
-          重新解析入库
+          重新解析
         </el-button>
         <el-button
           v-auth="'cs.kb.delete'"
@@ -48,12 +70,13 @@
     </ProTable>
 
     <KbUploadDialog ref="uploadDialogRef" @success="handleUploadSuccess" />
+    <KbChunkViewerDrawer ref="chunkViewerRef" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { onActivated, onBeforeUnmount, onDeactivated, ref } from 'vue';
-import { Delete, RefreshRight, Upload } from '@element-plus/icons-vue';
+import { Delete, RefreshRight, Upload, View } from '@element-plus/icons-vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import ProTable from '@/components/ProTable/index.vue';
 import {
@@ -69,6 +92,7 @@ import {
 import type { ColumnProps, ProTableInstance, SearchProps } from '@/components/ProTable/interface';
 import type { KbDocumentQuery, KbDocumentRow } from '@/api/types/shop_system/cs';
 import KbUploadDialog from '@/views/shop_system/csKnowledge/components/KbUploadDialog.vue';
+import KbChunkViewerDrawer from '@/views/shop_system/csKnowledge/components/KbChunkViewerDrawer.vue';
 
 defineOptions({
   name: 'ShopCsKnowledgeView'
@@ -78,6 +102,7 @@ const POLL_INTERVAL_MS = 5000;
 
 const proTableRef = ref<ProTableInstance>();
 const uploadDialogRef = ref<InstanceType<typeof KbUploadDialog>>();
+const chunkViewerRef = ref<InstanceType<typeof KbChunkViewerDrawer>>();
 const hasActiveParsing = ref(false);
 const reindexingId = ref<string | null>(null);
 const deletingId = ref<string | null>(null);
@@ -151,7 +176,7 @@ const columns: ColumnProps<KbDocumentRow>[] = [
     enum: KB_DOCUMENT_STATUS_OPTIONS,
     fieldNames: enumFieldNames
   },
-  { prop: 'chunk_count', label: '切片数', minWidth: 90 },
+  { prop: 'chunkCount', label: '父/子切片', minWidth: 130 },
   {
     prop: 'error_msg',
     label: '失败原因',
@@ -165,7 +190,7 @@ const columns: ColumnProps<KbDocumentRow>[] = [
     minWidth: 170,
     render: ({ row }) => formatCsDateTime(row.created_at)
   },
-  { prop: 'operation', label: '操作', width: 200, fixed: 'right' }
+  { prop: 'operation', label: '操作', width: 260, fixed: 'right' }
 ];
 
 const searchColumns: SearchProps[] = [
@@ -205,6 +230,10 @@ const getTableList = async (params: KbDocumentQuery) => {
 
 const openUploadDialog = () => {
   uploadDialogRef.value?.open();
+};
+
+const openChunkViewer = (row: KbDocumentRow) => {
+  chunkViewerRef.value?.open(row);
 };
 
 const handleUploadSuccess = () => {
