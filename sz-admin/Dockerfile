@@ -5,7 +5,7 @@ WORKDIR /app
 
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --prefer-offline --no-audit
+    npm install --legacy-peer-deps --prefer-offline --no-audit --no-fund
 
 COPY . .
 RUN npm run build-only

@@ -165,8 +165,9 @@ jobs:
       - name: 安装依赖并运行 Pytest
         working-directory: sz-agent
         run: |
-          uv sync --frozen
-          uv run pytest -v
+          unset VIRTUAL_ENV
+          uv sync --frozen --extra dev
+          uv run --frozen --extra dev pytest -v
 
   ci-admin:
     name: CI · 管理后台构建校验
@@ -184,7 +185,7 @@ jobs:
       - name: 安装依赖并执行生产构建
         working-directory: sz-admin
         run: |
-          npm ci
+          npm install --legacy-peer-deps --no-audit --no-fund
           npm run build-only
 
   ci-pc:
