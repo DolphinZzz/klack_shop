@@ -91,6 +91,7 @@ class RAGSettings(EnvSettings):
     """RAG 知识库构建与混合检索配置。"""
 
     milvus_uri: str = Field(alias="MILVUS_URI", default="http://127.0.0.1:19530")
+    milvus_token: str = Field(alias="MILVUS_TOKEN", default="")
     milvus_collection: str = Field(alias="MILVUS_COLLECTION", default="kada_cs_kb_chunks")
     dashscope_api_key: str = Field(alias="DASHSCOPE_API_KEY", default="")
     dashscope_base_url: str = Field(

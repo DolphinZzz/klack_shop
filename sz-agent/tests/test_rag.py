@@ -750,3 +750,86 @@ def test_sanitize_customer_clause_text_strips_internal_db_fields():
     assert "积分账户" in sanitized
     assert "7 个工作日内完成" in sanitized
 
+
+def test_vector_store_zilliz_cloud_token_and_autoindex():
+    from unittest.mock import MagicMock
+
+    from app.rag.vector_store import HybridMilvusVectorStore
+
+    def _make_fake_client():
+        fake_client = MagicMock()
+        fake_client.has_collection.return_value = False
+        added_indexes = []
+
+        class _FakeIndexParams:
+            def add_index(self, **kwargs):
+                added_indexes.append(kwargs)
+
+        fake_client.prepare_index_params.return_value = _FakeIndexParams()
+        fake_client.search.return_value = [[]]
+        return fake_client, added_indexes
+
+    fake_embeddings = SimpleNamespace(
+        embed_query=lambda _q: [0.1, 0.2],
+        embed_documents=lambda texts: [[0.1, 0.2] for _ in texts],
+    )
+
+    # 1. Zilliz Cloud Serverless：传递 token，使用 AUTOINDEX，检索参数置空
+    cloud_client, cloud_indexes = _make_fake_client()
+    with patch("app.rag.vector_store.MilvusClient", return_value=cloud_client) as mock_cls:
+        cloud_store = HybridMilvusVectorStore(
+            uri="https://in03-demo.serverless.ali-cn-hangzhou.cloud.zilliz.com.cn",
+            token="zilliz-secret",
+            embeddings=fake_embeddings,
+            dim=2,
+        )
+        assert cloud_store._is_cloud_uri() is True
+        cloud_store._dense_search_sync([0.1, 0.2], limit=5, filter_expr="")
+        cloud_store._sparse_search_sync({1: 0.5}, limit=5, filter_expr="")
+
+    mock_cls.assert_called_once_with(
+        uri="https://in03-demo.serverless.ali-cn-hangzhou.cloud.zilliz.com.cn",
+        token="zilliz-secret",
+    )
+    assert cloud_indexes == [
+        {"field_name": "dense", "index_type": "AUTOINDEX", "metric_type": "COSINE"},
+        {"field_name": "sparse", "index_type": "AUTOINDEX", "metric_type": "IP"},
+    ]
+    dense_call = cloud_client.search.call_args_list[0].kwargs
+    sparse_call = cloud_client.search.call_args_list[1].kwargs
+    assert dense_call["search_params"] == {"metric_type": "COSINE", "params": {}}
+    assert sparse_call["search_params"] == {"metric_type": "IP", "params": {}}
+
+    # 2. 本地自建 Milvus：不传 token，保留 HNSW + SPARSE_INVERTED_INDEX 与 ef/drop_ratio_search
+    local_client, local_indexes = _make_fake_client()
+    with patch("app.rag.vector_store.MilvusClient", return_value=local_client) as mock_cls:
+        local_store = HybridMilvusVectorStore(
+            uri="http://127.0.0.1:19530",
+            token="",
+            embeddings=fake_embeddings,
+            dim=2,
+        )
+        assert local_store._is_cloud_uri() is False
+        local_store._dense_search_sync([0.1, 0.2], limit=5, filter_expr="")
+        local_store._sparse_search_sync({1: 0.5}, limit=5, filter_expr="")
+
+    mock_cls.assert_called_once_with(uri="http://127.0.0.1:19530")
+    assert local_indexes == [
+        {
+            "field_name": "dense",
+            "index_type": "HNSW",
+            "metric_type": "COSINE",
+            "params": {"M": 16, "efConstruction": 200},
+        },
+        {
+            "field_name": "sparse",
+            "index_type": "SPARSE_INVERTED_INDEX",
+            "metric_type": "IP",
+            "params": {"drop_ratio_build": 0.1},
+        },
+    ]
+    dense_call = local_client.search.call_args_list[0].kwargs
+    sparse_call = local_client.search.call_args_list[1].kwargs
+    assert dense_call["search_params"] == {"metric_type": "COSINE", "params": {"ef": 64}}
+    assert sparse_call["search_params"] == {"metric_type": "IP", "params": {"drop_ratio_search": 0.1}}
+

@@ -197,6 +197,7 @@ class HybridMilvusVectorStore:
         self,
         *,
         uri: str | None = None,
+        token: str | None = None,
         collection_name: str | None = None,
         embeddings: Any | None = None,
         sparse_encoder: ChineseBM25SparseEncoder | None = None,
@@ -204,6 +205,7 @@ class HybridMilvusVectorStore:
         client: Any | None = None,
     ) -> None:
         self.uri = uri or settings.rag.milvus_uri
+        self.token = (token if token is not None else settings.rag.milvus_token).strip()
         self.collection_name = collection_name or settings.rag.milvus_collection
         self.embeddings = embeddings or build_embeddings(settings.rag)
         self.sparse_encoder = sparse_encoder or ChineseBM25SparseEncoder()
@@ -212,12 +214,20 @@ class HybridMilvusVectorStore:
         self._init_lock = threading.RLock()
         self._collection_ready = False
 
+    def _is_cloud_uri(self) -> bool:
+        """判断当前 URI 是否指向 Zilliz Cloud 等托管云实例（需使用 AUTOINDEX）。"""
+        uri_lower = (self.uri or "").strip().lower()
+        return uri_lower.startswith("https://") or "zilliz" in uri_lower
+
     @property
     def client(self) -> Any:
         if self._client is None:
             with self._init_lock:
                 if self._client is None:
-                    self._client = MilvusClient(uri=self.uri)
+                    client_kwargs: dict[str, Any] = {"uri": self.uri}
+                    if self.token:
+                        client_kwargs["token"] = self.token
+                    self._client = MilvusClient(**client_kwargs)
         return self._client
 
     def ensure_collection(self, *, recreate_if_incompatible: bool = False) -> None:
@@ -263,18 +273,30 @@ class HybridMilvusVectorStore:
             schema.add_field("sparse", DataType.SPARSE_FLOAT_VECTOR)
 
             index_params = client.prepare_index_params()
-            index_params.add_index(
-                field_name="dense",
-                index_type="HNSW",
-                metric_type="COSINE",
-                params={"M": 16, "efConstruction": 200},
-            )
-            index_params.add_index(
-                field_name="sparse",
-                index_type="SPARSE_INVERTED_INDEX",
-                metric_type="IP",
-                params={"drop_ratio_build": 0.1},
-            )
+            if self._is_cloud_uri():
+                index_params.add_index(
+                    field_name="dense",
+                    index_type="AUTOINDEX",
+                    metric_type="COSINE",
+                )
+                index_params.add_index(
+                    field_name="sparse",
+                    index_type="AUTOINDEX",
+                    metric_type="IP",
+                )
+            else:
+                index_params.add_index(
+                    field_name="dense",
+                    index_type="HNSW",
+                    metric_type="COSINE",
+                    params={"M": 16, "efConstruction": 200},
+                )
+                index_params.add_index(
+                    field_name="sparse",
+                    index_type="SPARSE_INVERTED_INDEX",
+                    metric_type="IP",
+                    params={"drop_ratio_build": 0.1},
+                )
             client.create_collection(
                 collection_name=self.collection_name,
                 schema=schema,
@@ -425,13 +447,14 @@ class HybridMilvusVectorStore:
         filter_expr: str,
     ) -> list[RetrievedSubChunk]:
         self.ensure_collection()
+        dense_params = {} if self._is_cloud_uri() else {"ef": max(64, limit * 8)}
         kwargs: dict[str, Any] = {
             "collection_name": self.collection_name,
             "data": [[float(v) for v in query_vector]],
             "anns_field": "dense",
             "limit": limit,
             "output_fields": _OUTPUT_FIELDS,
-            "search_params": {"metric_type": "COSINE", "params": {"ef": max(64, limit * 8)}},
+            "search_params": {"metric_type": "COSINE", "params": dense_params},
         }
         if filter_expr:
             kwargs["filter"] = filter_expr
@@ -446,13 +469,14 @@ class HybridMilvusVectorStore:
         filter_expr: str,
     ) -> list[RetrievedSubChunk]:
         self.ensure_collection()
+        sparse_params = {} if self._is_cloud_uri() else {"drop_ratio_search": 0.1}
         kwargs: dict[str, Any] = {
             "collection_name": self.collection_name,
             "data": [sparse_vector],
             "anns_field": "sparse",
             "limit": limit,
             "output_fields": _OUTPUT_FIELDS,
-            "search_params": {"metric_type": "IP", "params": {"drop_ratio_search": 0.1}},
+            "search_params": {"metric_type": "IP", "params": sparse_params},
         }
         if filter_expr:
             kwargs["filter"] = filter_expr
