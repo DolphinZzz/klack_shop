@@ -2,7 +2,13 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
-import { getOrderPaymentInfoApi, getPreOrderDetailApi, orderPaymentApi, type OrderPaymentInfo } from '@/api';
+import {
+  getOrderPaymentInfoApi,
+  getPreOrderDetailApi,
+  getUserOrderDetailApi,
+  orderPaymentApi,
+  type OrderPaymentInfo
+} from '@/api';
 import SiteHeader from '@/components/SiteHeader.vue';
 import SiteFooter from '@/components/SiteFooter.vue';
 
@@ -30,6 +36,10 @@ const ensureOrderAddressReady = async (currentOrderNo: string) => {
   try {
     const res = await getPreOrderDetailApi(currentOrderNo);
     if (res.data?.addressId) {
+      return true;
+    }
+    const detailRes = await getUserOrderDetailApi(currentOrderNo);
+    if (detailRes.data?.userAddress?.trim()) {
       return true;
     }
     ElMessage.warning('当前订单缺少收货地址，请先补充后再支付');

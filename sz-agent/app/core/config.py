@@ -77,6 +77,16 @@ class LoggingSettings(EnvSettings):
     level: str = Field(alias="LOGGING_LEVEL", default="INFO")
 
 
+class MallSettings(EnvSettings):
+    """Java 商城内网接口配置。"""
+
+    base_url: str = Field(
+        alias="JAVA_INTERNAL_BASE_URL",
+        default="http://127.0.0.1:9991/api",
+    )
+    timeout_seconds: float = Field(alias="JAVA_INTERNAL_TIMEOUT_SECONDS", default=15.0)
+
+
 class RAGSettings(EnvSettings):
     """RAG 知识库构建与混合检索配置。"""
 
@@ -116,6 +126,7 @@ class Settings(BaseSettings):
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
+    mall: MallSettings = Field(default_factory=MallSettings)
     rag: RAGSettings = Field(default_factory=RAGSettings)
 
 

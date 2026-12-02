@@ -57,7 +57,8 @@ service.interceptors.response.use(
     } as ApiResult;
   },
   error => {
-    ElMessage.error(error?.message || '网络异常');
+    const serverMessage = error?.response?.data?.message || error?.response?.data?.detail;
+    ElMessage.error(serverMessage || error?.message || '网络异常');
     return Promise.reject(error);
   }
 );

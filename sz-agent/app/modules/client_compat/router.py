@@ -1,5 +1,5 @@
 import hmac
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, status
@@ -9,12 +9,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.infra.database import get_session
-from app.modules.chat.schema import ChatRequest
-from app.modules.chat.service import ChatService
+from app.modules.chat.schema import ChatRequest, ChatResumeRequest
+from app.modules.chat.service import ChatService, NoPendingInterrupt
 from app.modules.chat_thread.exceptions import ChatThreadNotFound
 from app.modules.chat_thread.models import ChatThread
 from app.modules.chat_thread.repository import ChatThreadRepository
 from app.modules.chat_thread.service import ChatThreadService
+from app.modules.tickets.schemas import (
+    TicketDetailResponse,
+    TicketPageResponse,
+    UserTicketReplyRequest,
+    VALID_TICKET_STATUSES,
+)
+from app.modules.tickets.service import TicketService
 
 
 def verify_internal_secret(
@@ -48,14 +55,22 @@ class ClientChatBody(BaseModel):
     force_ticket: bool = False
 
 
-def _to_cs_session(thread: ChatThread) -> dict:
+class ClientResumeBody(BaseModel):
+    """客户端恢复下单确认中断的请求体。"""
+
+    action: Literal["confirm", "cancel"]
+    address_id: int | str | None = None
+    reason: str | None = None
+
+
+def _to_cs_session(thread: ChatThread, *, has_pending_interrupt: bool = False) -> dict:
     """将 MVP 会话模型转换为商城前端约定的 CsSession 结构。"""
     return {
         "id": str(thread.id),
         "user_id": thread.user_id,
         "title": thread.title,
         "status": "ACTIVE",
-        "has_pending_interrupt": False,
+        "has_pending_interrupt": has_pending_interrupt,
         "last_intent": None,
         "last_message_at": thread.updated_at.isoformat() if thread.updated_at else None,
         "created_at": thread.created_at.isoformat(),
@@ -74,6 +89,26 @@ def require_owned_thread_dep():
         thread = await ChatThreadRepository(session).required_owner(user_id, session_id)
         if not thread:
             raise ChatThreadNotFound()
+        return thread
+
+    return _dependency
+
+
+def require_pending_interrupt_dep():
+    """在进入 resume SSE 生成器之前校验会话归属与待确认中断状态，无中断返回 409 JSON。"""
+
+    async def _dependency(
+        session_id: UUID,
+        user_id: Annotated[int, Header(alias="X-User-Id", gt=0)],
+        request: Request,
+        session: AsyncSession = Depends(get_session),
+    ) -> ChatThread:
+        thread = await ChatThreadRepository(session).required_owner(user_id, session_id)
+        if not thread:
+            raise ChatThreadNotFound()
+        pending = await ChatService(session, request.app.state.agent).get_pending_interrupt(session_id)
+        if pending is None:
+            raise NoPendingInterrupt()
         return thread
 
     return _dependency
@@ -132,27 +167,35 @@ async def list_session_messages_compat(
     if not thread:
         raise ChatThreadNotFound()
 
+    chat_service = ChatService(session, request.app.state.agent)
     history = await ChatThreadService(session, request.app.state.agent).get_chat_history(
         user_id, session_id
     )
+    pending_interrupt = await chat_service.get_pending_interrupt(session_id)
     ts = thread.updated_at.isoformat() if thread.updated_at else thread.created_at.isoformat()
+    serialized_messages = [
+        {
+            "id": f"{session_id}-{idx}",
+            "session_id": str(session_id),
+            "role": msg.role,
+            "content": msg.content,
+            "intent": None,
+            "cards": [],
+            "citations": [],
+            "interrupt_payload": None,
+            "created_at": ts,
+        }
+        for idx, msg in enumerate(history.messages, start=1)
+    ]
+    if pending_interrupt is not None:
+        for item in reversed(serialized_messages):
+            if item["role"] == "assistant":
+                item["interrupt_payload"] = pending_interrupt
+                break
     return {
-        "session": _to_cs_session(thread),
-        "messages": [
-            {
-                "id": f"{session_id}-{idx}",
-                "session_id": str(session_id),
-                "role": msg.role,
-                "content": msg.content,
-                "intent": None,
-                "cards": [],
-                "citations": [],
-                "interrupt_payload": None,
-                "created_at": ts,
-            }
-            for idx, msg in enumerate(history.messages, start=1)
-        ],
-        "pending_interrupt": None,
+        "session": _to_cs_session(thread, has_pending_interrupt=pending_interrupt is not None),
+        "messages": serialized_messages,
+        "pending_interrupt": pending_interrupt,
     }
 
 
@@ -165,7 +208,7 @@ async def chat_stream_compat(
     thread: ChatThread = Depends(require_owned_thread_dep()),
     session: AsyncSession = Depends(get_session),
 ):
-    """委托 MVP ChatService 执行流式对话，并映射为前端期待的 meta/token/done SSE 事件。"""
+    """委托 MVP ChatService 执行流式对话，并映射为前端期待的 meta/token/card/interrupt/done SSE 事件。"""
     if thread.title == "新会话":
         stripped = payload.message.strip()
         if stripped:
@@ -182,10 +225,59 @@ async def chat_stream_compat(
 
     chat_service = ChatService(session, request.app.state.agent)
     async for sse in chat_service.chat_stream(
-        user_id, ChatRequest(thread_id=session_id, message=payload.message)
+        user_id,
+        ChatRequest(
+            thread_id=session_id,
+            message=payload.message,
+            force_ticket=payload.force_ticket,
+        ),
     ):
         if sse.event == "message":
             yield ServerSentEvent(data={"delta": sse.data}, event="token")
+        elif sse.event == "card":
+            yield ServerSentEvent(data=sse.data, event="card")
+        elif sse.event == "interrupt":
+            yield ServerSentEvent(data=sse.data, event="interrupt")
+        elif sse.event == "done":
+            finish_reason = "interrupted" if sse.data == "INTERRUPTED" else "stop"
+            yield ServerSentEvent(
+                data={"message_id": message_id, "finish_reason": finish_reason},
+                event="done",
+            )
+
+
+@router.post("/sessions/{session_id}/resume/stream", response_class=EventSourceResponse)
+async def resume_stream_compat(
+    session_id: UUID,
+    payload: ClientResumeBody,
+    user_id: Annotated[int, Header(alias="X-User-Id", gt=0)],
+    request: Request,
+    _thread: ChatThread = Depends(require_pending_interrupt_dep()),
+    session: AsyncSession = Depends(get_session),
+):
+    """委托 MVP ChatService 恢复挂起的下单中断并映射为前端 SSE 事件流。"""
+    message_id = str(uuid4())
+    yield ServerSentEvent(
+        data={"session_id": str(session_id), "message_id": message_id, "intent": "recommend_order"},
+        event="meta",
+    )
+
+    chat_service = ChatService(session, request.app.state.agent)
+    async for sse in chat_service.resume_stream(
+        user_id,
+        ChatResumeRequest(
+            thread_id=session_id,
+            action=payload.action,
+            address_id=payload.address_id,
+            reason=payload.reason,
+        ),
+    ):
+        if sse.event == "message":
+            yield ServerSentEvent(data={"delta": sse.data}, event="token")
+        elif sse.event == "card":
+            yield ServerSentEvent(data=sse.data, event="card")
+        elif sse.event == "interrupt":
+            yield ServerSentEvent(data=sse.data, event="interrupt")
         elif sse.event == "done":
             yield ServerSentEvent(
                 data={"message_id": message_id, "finish_reason": "stop"},
@@ -193,18 +285,63 @@ async def chat_stream_compat(
             )
 
 
-@router.get("/tickets")
+def _parse_client_ticket_uuid(raw_id: str) -> UUID:
+    try:
+        return UUID(raw_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="工单不存在",
+        ) from exc
+
+
+@router.get("/tickets", response_model=TicketPageResponse)
 async def list_tickets_compat(
-    status: str | None = Query(default=None),
+    user_id: Annotated[int, Header(alias="X-User-Id", gt=0)],
+    ticket_status: str | None = Query(default=None, alias="status"),
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
-):
-    """MVP 阶段工单分页占位接口，避免打开前端「我的工单」标签页报 404。"""
-    _ = status
-    return {
-        "current": page,
-        "limit": limit,
-        "total": 0,
-        "total_page": 0,
-        "items": [],
-    }
+    session: AsyncSession = Depends(get_session),
+) -> TicketPageResponse:
+    """用户端客服工单分页查询。"""
+    normalized_status: str | None = None
+    if ticket_status is not None and ticket_status.strip():
+        normalized_status = ticket_status.strip().upper()
+        if normalized_status not in VALID_TICKET_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"非法的 status 参数: {ticket_status}",
+            )
+    return await TicketService(session).list_user_tickets(
+        user_id,
+        status=normalized_status,
+        page=page,
+        limit=limit,
+    )
+
+
+@router.get("/tickets/{ticket_id}", response_model=TicketDetailResponse)
+async def get_ticket_detail_compat(
+    ticket_id: str,
+    user_id: Annotated[int, Header(alias="X-User-Id", gt=0)],
+    session: AsyncSession = Depends(get_session),
+) -> TicketDetailResponse:
+    """用户端查询本人名下的工单详情与回复时间轴。"""
+    parsed_id = _parse_client_ticket_uuid(ticket_id)
+    return await TicketService(session).get_user_ticket_detail(user_id, parsed_id)
+
+
+@router.post("/tickets/{ticket_id}/replies", response_model=TicketDetailResponse)
+async def reply_ticket_compat(
+    ticket_id: str,
+    payload: UserTicketReplyRequest,
+    user_id: Annotated[int, Header(alias="X-User-Id", gt=0)],
+    session: AsyncSession = Depends(get_session),
+) -> TicketDetailResponse:
+    """用户端对本人未关闭工单补充追问。"""
+    parsed_id = _parse_client_ticket_uuid(ticket_id)
+    return await TicketService(session).reply_as_user(
+        user_id,
+        parsed_id,
+        payload.content,
+    )

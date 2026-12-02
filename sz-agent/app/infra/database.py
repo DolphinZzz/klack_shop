@@ -45,11 +45,18 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
 async def init_database() -> None:
     """校验数据库连通性并幂等创建 MVP 所需的业务表。"""
     import app.modules.chat_thread.models  # noqa: F401 - 确保 ORM 表注册到 Base.metadata
+    import app.modules.tickets.models  # noqa: F401 - 确保工单表与回复流水表注册到 Base.metadata
     import app.rag.models  # noqa: F401 - 确保 RAG 文档与父子分块表注册到 Base.metadata
 
     async with engine.begin() as conn:
         await conn.execute(text("SELECT 1"))
         await conn.run_sync(Base.metadata.create_all)
+        if conn.dialect.name == "postgresql":
+            await conn.execute(
+                text(
+                    "ALTER TABLE cs_tickets DROP CONSTRAINT IF EXISTS cs_tickets_session_id_fkey"
+                )
+            )
     logger.info("数据库连接池与业务表初始化成功")
 
 

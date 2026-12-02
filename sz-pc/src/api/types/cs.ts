@@ -20,8 +20,10 @@ export interface CreateCsSessionParams {
   title?: string;
 }
 
+export type CsEntityId = string | number;
+
 export interface CsProductCardItem {
-  id: number | null;
+  id: CsEntityId | null;
   product_name: string;
   product_info?: string;
   image: string;
@@ -45,7 +47,7 @@ export interface CsProductListCardPayload {
 }
 
 export interface CsAddressOption {
-  id: number | null;
+  id: CsEntityId | null;
   real_name: string;
   phone: string;
   province?: string;
@@ -59,16 +61,16 @@ export interface CsAddressOption {
 
 export interface CsOrderDraft {
   draft_id: string;
-  product_id: number;
+  product_id: CsEntityId;
   product_name: string;
   product_image: string;
-  sku_id: number;
+  sku_id: CsEntityId;
   sku_name: string;
   unit_price: string;
   quantity: number;
   freight_price: string;
   total_pay_price: string;
-  address_id: number | null;
+  address_id: CsEntityId | null;
   receiver_name: string | null;
   receiver_phone: string | null;
   receiver_address: string | null;
@@ -83,17 +85,28 @@ export interface CsInterruptEnvelope {
 
 export interface CsOrderCreatedPayload {
   order_no: string;
-  product_id?: number | null;
+  product_id?: CsEntityId | null;
   product_name?: string;
   product_image?: string;
-  sku_id?: number | null;
+  sku_id?: CsEntityId | null;
   sku_name?: string;
   quantity?: number;
   pay_price: string;
   remaining_seconds: number;
   payment_url: string;
+  receiver_name?: string;
+  receiver_phone?: string;
+  receiver_address?: string;
   paid?: number;
   status?: number;
+}
+
+export interface CsAddressRequiredPayload {
+  redirect_url: string;
+  auto_redirect?: boolean;
+  title?: string;
+  message?: string;
+  button_text?: string;
 }
 
 export interface CsTicketCreatedPayload {
@@ -128,6 +141,10 @@ export type CsCard =
   | {
       card_type: 'product_list';
       payload: CsProductListCardPayload;
+    }
+  | {
+      card_type: 'address_required';
+      payload: CsAddressRequiredPayload;
     }
   | {
       card_type: 'order_created';
@@ -175,7 +192,7 @@ export interface CsChatStreamRequest {
 
 export interface CsResumeStreamRequest {
   action: 'confirm' | 'cancel';
-  address_id?: number;
+  address_id?: CsEntityId;
   reason?: string;
 }
 

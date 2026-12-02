@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Any, Literal, NotRequired
 
 from langgraph.graph import MessagesState
 from pydantic import BaseModel, Field
@@ -25,3 +25,8 @@ class CustomerAgentState(MessagesState):
 
     previous_workflow: str
     active_workflow: str
+    user_id: NotRequired[int]
+    force_ticket: NotRequired[bool]
+    pending_order_draft: NotRequired[dict[str, Any] | None]
+    order_resume_payload: NotRequired[dict[str, Any] | None]
+    turn_cards: NotRequired[list[dict[str, Any]]]

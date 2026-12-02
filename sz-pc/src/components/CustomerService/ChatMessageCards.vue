@@ -12,8 +12,10 @@ import {
   Wallet
 } from '@element-plus/icons-vue';
 import type {
+  CsAddressRequiredPayload,
   CsCard,
   CsCitation,
+  CsEntityId,
   CsInterruptEnvelope,
   CsInterruptStatus,
   CsOrderCreatedPayload,
@@ -40,17 +42,23 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
-  (e: 'view-product', productId: number): void;
+  (e: 'view-product', productId: CsEntityId): void;
   (e: 'quick-buy', product: CsProductCardItem): void;
-  (e: 'confirm-order', payload: { addressId: number }): void;
+  (e: 'confirm-order', payload: { addressId: CsEntityId }): void;
   (e: 'cancel-order'): void;
   (e: 'go-payment', orderNo: string): void;
   (e: 'open-tickets', ticketId?: string | null): void;
-  (e: 'manage-address'): void;
+  (e: 'manage-address', redirectUrl?: string): void;
 }>();
 
 const citationsExpanded = ref(false);
-const selectedAddressId = ref<number | null>(null);
+const selectedAddressId = ref<string | null>(null);
+
+const normalizeId = (id: CsEntityId | null | undefined): string | null => {
+  if (id === null || id === undefined) return null;
+  const normalized = String(id).trim();
+  return normalized ? normalized : null;
+};
 
 const productListCards = computed<CsProductCardItem[][]>(() => {
   if (!props.cards?.length) return [];
@@ -69,6 +77,14 @@ const orderCreatedCards = computed<CsOrderCreatedPayload[]>(() => {
     .filter(card => card.card_type === 'order_created')
     .map(card => card.payload as CsOrderCreatedPayload)
     .filter(item => Boolean(item && item.order_no));
+});
+
+const addressRequiredCards = computed<CsAddressRequiredPayload[]>(() => {
+  if (!props.cards?.length) return [];
+  return props.cards
+    .filter(card => card.card_type === 'address_required')
+    .map(card => (card.payload || {}) as CsAddressRequiredPayload)
+    .filter(item => Boolean(item && (item.redirect_url || item.message)));
 });
 
 const ticketCreatedCards = computed<CsTicketCreatedPayload[]>(() => {
@@ -103,26 +119,27 @@ watch(
       return;
     }
     const available = Array.isArray(draft.available_addresses) ? draft.available_addresses : [];
-    if (draft.address_id && available.some(a => a.id === draft.address_id)) {
-      selectedAddressId.value = draft.address_id;
+    const draftAddrId = normalizeId(draft.address_id);
+    if (draftAddrId && available.some(a => normalizeId(a.id) === draftAddrId)) {
+      selectedAddressId.value = draftAddrId;
       return;
     }
-    const defaultAddr = available.find(a => a.is_default === 1 && a.id != null);
-    if (defaultAddr?.id != null) {
-      selectedAddressId.value = defaultAddr.id;
+    const defaultAddr = available.find(a => a.is_default === 1 && normalizeId(a.id) !== null);
+    if (defaultAddr) {
+      selectedAddressId.value = normalizeId(defaultAddr.id);
       return;
     }
-    const firstValid = available.find(a => a.id != null);
-    selectedAddressId.value = firstValid?.id ?? draft.address_id ?? null;
+    const firstValid = available.find(a => normalizeId(a.id) !== null);
+    selectedAddressId.value = normalizeId(firstValid?.id) ?? draftAddrId;
   },
   { immediate: true }
 );
 
 const selectedAddress = computed(() => {
   const draft = orderDraft.value;
-  if (!draft) return null;
+  if (!draft || !selectedAddressId.value) return null;
   const available = Array.isArray(draft.available_addresses) ? draft.available_addresses : [];
-  return available.find(addr => addr.id === selectedAddressId.value) ?? null;
+  return available.find(addr => normalizeId(addr.id) === selectedAddressId.value) ?? null;
 });
 
 const mergedCitations = computed<CsCitation[]>(() => {
@@ -327,10 +344,10 @@ const onCancelOrder = () => {
             placeholder="请选择收货地址"
           >
             <el-option
-              v-for="addr in orderDraft.available_addresses"
-              :key="addr.id ?? addr.phone"
+              v-for="(addr, addrIdx) in orderDraft.available_addresses"
+              :key="normalizeId(addr.id) ?? `addr-${addrIdx}`"
               :label="`${addr.real_name} ${addr.phone} · ${addr.full_address}`"
-              :value="addr.id as number"
+              :value="normalizeId(addr.id) || ''"
             >
               <div class="cs-addr-opt">
                 <span class="cs-addr-opt-top">
@@ -352,13 +369,24 @@ const onCancelOrder = () => {
           </div>
         </template>
         <div v-else class="cs-empty-addr-tip">
-          暂无可用收货地址，请前往地址管理新增后再下单。
+          <div>暂无可用收货地址，请先前往个人中心新增收货地址后再下单。</div>
+          <button
+            type="button"
+            class="cs-btn cs-btn-accent cs-btn-block"
+            @click="emit('manage-address', '/user/account/address')"
+          >
+            <el-icon><Location /></el-icon>
+            <span>前往个人中心添加地址</span>
+          </button>
         </div>
       </div>
 
       <div class="cs-draft-total-row">
         <span>应付总额</span>
         <strong class="cs-total-price kc-mono">¥{{ orderDraft.total_pay_price }}</strong>
+      </div>
+      <div class="cs-draft-pay-tip">
+        点击确认仅创建待支付订单，支付需在商城收银台页面完成
       </div>
 
       <div v-if="interruptStatus === 'pending'" class="cs-confirm-actions">
@@ -377,9 +405,34 @@ const onCancelOrder = () => {
           @click="onConfirmOrder"
         >
           <el-icon v-if="!resumingInterrupt"><Check /></el-icon>
-          <span>{{ resumingInterrupt ? '正在提交订单...' : '确认提交订单' }}</span>
+          <span>{{ resumingInterrupt ? '正在创建订单...' : '确认创建订单' }}</span>
         </button>
       </div>
+    </section>
+
+    <!-- 缺失收货地址引导卡 -->
+    <section
+      v-for="(addrCard, idx) in addressRequiredCards"
+      :key="`addr-req-${idx}`"
+      class="cs-card cs-address-required-card"
+    >
+      <div class="cs-card-head">
+        <span class="cs-card-title">
+          <el-icon><Location /></el-icon>
+          <span>{{ addrCard.title || '请先设置收货地址' }}</span>
+        </span>
+      </div>
+      <p class="cs-address-required-msg">
+        {{ addrCard.message || '您当前尚未设置收货地址，请先前往个人中心收货地址页面新增后再继续下单。' }}
+      </p>
+      <button
+        type="button"
+        class="cs-btn cs-btn-accent cs-btn-block"
+        @click="emit('manage-address', addrCard.redirect_url || '/user/account/address')"
+      >
+        <el-icon><Location /></el-icon>
+        <span>{{ addrCard.button_text || '前往个人中心添加地址' }}</span>
+      </button>
     </section>
 
     <!-- 待支付订单卡 -->
@@ -402,9 +455,15 @@ const onCancelOrder = () => {
           <span v-if="order.sku_name">（{{ order.sku_name }}）</span>
           <span v-if="order.quantity">× {{ order.quantity }}</span>
         </div>
+        <div v-if="order.receiver_address || order.receiver_name" class="cs-created-address">
+          收货信息：{{ [order.receiver_name, order.receiver_phone, order.receiver_address].filter(Boolean).join(' ') }}
+        </div>
         <div class="cs-created-meta">
           <span class="cs-pay-amount kc-mono">应付 ¥{{ order.pay_price }}</span>
           <span class="cs-countdown-hint">{{ formatRemainingHint(order.remaining_seconds) }}</span>
+        </div>
+        <div class="cs-payment-security-tip">
+          出于资金安全，智能客服无法代为确认支付，请前往支付页完成付款
         </div>
       </div>
 
@@ -414,7 +473,7 @@ const onCancelOrder = () => {
         @click="emit('go-payment', order.order_no)"
       >
         <el-icon><Wallet /></el-icon>
-        <span>立即去支付</span>
+        <span>前往支付页面</span>
       </button>
     </section>
 
@@ -833,6 +892,41 @@ const onCancelOrder = () => {
 
 .cs-total-price {
   font-size: 16px;
+}
+
+.cs-draft-pay-tip {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--kc-text-muted);
+  text-align: right;
+}
+
+.cs-address-required-card {
+  border-color: rgba(217, 119, 6, 0.35);
+  background: linear-gradient(180deg, rgba(217, 119, 6, 0.05) 0%, #ffffff 55%);
+}
+
+.cs-address-required-msg {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--kc-text-secondary);
+}
+
+.cs-created-address {
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--kc-text-secondary);
+  line-height: 1.45;
+}
+
+.cs-payment-security-tip {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--kc-surface-muted);
+  font-size: 11px;
+  color: var(--kc-text-muted);
 }
 
 .cs-confirm-actions {

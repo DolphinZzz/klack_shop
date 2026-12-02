@@ -7,7 +7,9 @@ from langgraph.types import Command
 
 from .after_sales_advisor import init_after_sales_advisor
 from .chitchat import init_chitchat_agent
+from .human_handoff import init_human_handoff_agent
 from .intent_router import router
+from .recommend_order import init_recommend_order_agent
 from .schemas import CustomerAgentState
 
 
@@ -33,6 +35,17 @@ def route_node(
 ]:
     """意图路由节点：识别用户意图并通过 Command 直接跳转到对应业务分支。"""
     previous_workflow = state.get("active_workflow", "")
+    if state.get("force_ticket"):
+        return Command(
+            update={
+                "active_workflow": "human_handoff",
+                "previous_workflow": previous_workflow,
+                "turn_cards": [],
+                "force_ticket": False,
+            },
+            goto="human_handoff",
+        )
+
     messages = state["messages"]
     previous_ai_message = find_previous_ai_message(messages)
     context = f"上一轮工作流：{previous_workflow}\n上一轮 AI 回复：{previous_ai_message}"
@@ -50,6 +63,8 @@ def route_node(
             update={
                 "active_workflow": "chitchat",
                 "previous_workflow": previous_workflow,
+                "turn_cards": [],
+                "force_ticket": False,
                 "messages": [AIMessage(content=result)],
             },
             goto=END,
@@ -59,23 +74,11 @@ def route_node(
         update={
             "active_workflow": result.intent,
             "previous_workflow": previous_workflow,
+            "turn_cards": [],
+            "force_ticket": False,
         },
         goto=result.intent,
     )
-
-
-def recommend_order_node(state: CustomerAgentState) -> dict:
-    """商品推荐与下单占位节点（后续在此接入导购工具与下单确认中断）。"""
-    return {
-        "messages": [
-            AIMessage(content="商品推荐与对话下单功能正在扩展中，后续将接入商城商品查询与确认下单~")
-        ]
-    }
-
-
-def human_handoff_node(state: CustomerAgentState) -> dict:
-    """转人工客服占位节点（后续在此接入人工工单创建与流转）。"""
-    return {"messages": [AIMessage(content="转人工客服工单功能正在扩展中，请稍候~")]}
 
 
 def fallback_node(state: CustomerAgentState) -> dict:
@@ -95,9 +98,9 @@ async def init_customer_agent(checkpointer):
 
     builder.add_node("route", route_node)
     builder.add_node("chitchat", init_chitchat_agent())
-    builder.add_node("recommend_order", recommend_order_node)
+    builder.add_node("recommend_order", await init_recommend_order_agent())
     builder.add_node("after_sales", await init_after_sales_advisor())
-    builder.add_node("human_handoff", human_handoff_node)
+    builder.add_node("human_handoff", init_human_handoff_agent())
     builder.add_node("fallback", fallback_node)
 
     builder.add_edge(START, "route")

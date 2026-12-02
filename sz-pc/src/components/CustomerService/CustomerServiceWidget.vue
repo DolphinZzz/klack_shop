@@ -22,9 +22,12 @@ import {
   streamCsResume
 } from '@/api/modules/cs';
 import type {
+  CsAddressRequiredPayload,
   CsCard,
   CsCitation,
+  CsEntityId,
   CsMessage,
+  CsOrderCreatedPayload,
   CsProductCardItem,
   CsSession,
   CsStreamHandlers
@@ -56,7 +59,15 @@ const messagesContainerRef = ref<HTMLElement | null>(null);
 const ticketPanelRef = ref<InstanceType<typeof MyTicketPanel> | null>(null);
 
 let activeAbortController: AbortController | null = null;
+let autoRedirectTimer: number | null = null;
 let sessionMessagesReqSeq = 0;
+
+const clearAutoRedirectTimer = () => {
+  if (autoRedirectTimer !== null) {
+    window.clearTimeout(autoRedirectTimer);
+    autoRedirectTimer = null;
+  }
+};
 
 const isHidden = computed(() => route.path === '/login');
 
@@ -76,6 +87,7 @@ const scrollToBottom = async () => {
 };
 
 const abortActiveStream = () => {
+  clearAutoRedirectTimer();
   if (activeAbortController) {
     activeAbortController.abort();
     activeAbortController = null;
@@ -85,6 +97,7 @@ const abortActiveStream = () => {
 };
 
 const resetWidgetState = () => {
+  clearAutoRedirectTimer();
   abortActiveStream();
   sessionMessagesReqSeq += 1;
   loadingSessions.value = false;
@@ -303,78 +316,127 @@ const buildStreamHandlers = (
     onTerminalSuccess?: () => void;
     onTerminalError?: (code?: string) => void;
   }
-): CsStreamHandlers => ({
-  onMeta(meta) {
-    if (meta.message_id) {
-      assistantMsg.id = meta.message_id;
-    }
-    if (meta.intent) {
-      assistantMsg.intent = meta.intent;
-    }
-  },
-  onToken(token) {
-    assistantMsg.content += token.delta || '';
-    void scrollToBottom();
-  },
-  onCard(card: CsCard) {
-    if (!assistantMsg.cards) {
-      assistantMsg.cards = [];
-    }
-    if (card.card_type === 'citations') {
-      const payload = card.payload as { citations?: CsCitation[] } | undefined;
-      if (Array.isArray(payload?.citations)) {
-        assistantMsg.citations = [...(assistantMsg.citations || []), ...payload.citations];
+): CsStreamHandlers => {
+  let pendingAutoNav:
+    | { kind: 'address'; path: string }
+    | { kind: 'payment'; orderNo: string }
+    | null = null;
+
+  return {
+    onMeta(meta) {
+      if (meta.message_id) {
+        assistantMsg.id = meta.message_id;
       }
-    } else {
-      assistantMsg.cards.push(card);
+      if (meta.intent) {
+        assistantMsg.intent = meta.intent;
+      }
+    },
+    onToken(token) {
+      assistantMsg.content += token.delta || '';
+      void scrollToBottom();
+    },
+    onCard(card: CsCard) {
+      if (!assistantMsg.cards) {
+        assistantMsg.cards = [];
+      }
+      if (card.card_type === 'citations') {
+        const payload = card.payload as { citations?: CsCitation[] } | undefined;
+        if (Array.isArray(payload?.citations)) {
+          assistantMsg.citations = [...(assistantMsg.citations || []), ...payload.citations];
+        }
+      } else {
+        assistantMsg.cards.push(card);
+        if (card.card_type === 'address_required') {
+          const payload = card.payload as CsAddressRequiredPayload | undefined;
+          if (payload?.auto_redirect !== false) {
+            pendingAutoNav = {
+              kind: 'address',
+              path: payload?.redirect_url || '/user/account/address'
+            };
+          }
+        } else if (card.card_type === 'order_created') {
+          const payload = card.payload as CsOrderCreatedPayload | undefined;
+          if (payload?.order_no) {
+            pendingAutoNav = { kind: 'payment', orderNo: payload.order_no };
+          }
+        }
+      }
+      void scrollToBottom();
+    },
+    onInterrupt(interrupt) {
+      assistantMsg.interrupt_payload = interrupt;
+      assistantMsg.interruptStatus = 'pending';
+      const session = sessions.value.find(s => s.id === sessionId);
+      if (session) {
+        session.has_pending_interrupt = true;
+      }
+      void scrollToBottom();
+    },
+    onDone() {
+      assistantMsg.streaming = false;
+      isStreaming.value = false;
+      activeAbortController = null;
+      options?.onTerminalSuccess?.();
+      void refreshSessionsSilent();
+      void scrollToBottom();
+
+      if (pendingAutoNav?.kind === 'address') {
+        const targetPath = pendingAutoNav.path || '/user/account/address';
+        pendingAutoNav = null;
+        if (route.path === targetPath) {
+          drawerOpen.value = false;
+          ElMessage.info('请先点击右上角「新增地址」完成收货地址设置');
+        } else {
+          ElMessage.info('您尚未设置收货地址，正在跳转至个人中心添加收货地址...');
+          clearAutoRedirectTimer();
+          autoRedirectTimer = window.setTimeout(() => {
+            autoRedirectTimer = null;
+            handleManageAddress(targetPath);
+          }, 1000);
+        }
+      } else if (pendingAutoNav?.kind === 'payment') {
+        const targetOrderNo = pendingAutoNav.orderNo;
+        pendingAutoNav = null;
+        ElMessage.success('待支付订单已创建，正在跳转至支付页面完成付款...');
+        clearAutoRedirectTimer();
+        autoRedirectTimer = window.setTimeout(() => {
+          autoRedirectTimer = null;
+          handleGoPayment(targetOrderNo);
+        }, 900);
+      }
+    },
+    onError(err) {
+      pendingAutoNav = null;
+      assistantMsg.streaming = false;
+      isStreaming.value = false;
+      activeAbortController = null;
+      if (!assistantMsg.content.trim()) {
+        assistantMsg.content = err.message || '服务暂时繁忙，请稍后再试或转人工工单。';
+      }
+      options?.onTerminalError?.(err.code);
+      ElMessage.error(err.message || '客服回复异常');
+      void scrollToBottom();
+    },
+    onAbort() {
+      pendingAutoNav = null;
+      assistantMsg.streaming = false;
+      isStreaming.value = false;
+      activeAbortController = null;
+      if (!assistantMsg.content.trim()) {
+        assistantMsg.content = '已停止本次回复生成。';
+      }
+    },
+    onAuthExpired() {
+      pendingAutoNav = null;
+      drawerOpen.value = false;
+      resetWidgetState();
+      void router.replace({
+        path: '/login',
+        query: { redirect: route.fullPath }
+      });
     }
-    void scrollToBottom();
-  },
-  onInterrupt(interrupt) {
-    assistantMsg.interrupt_payload = interrupt;
-    assistantMsg.interruptStatus = 'pending';
-    const session = sessions.value.find(s => s.id === sessionId);
-    if (session) {
-      session.has_pending_interrupt = true;
-    }
-    void scrollToBottom();
-  },
-  onDone() {
-    assistantMsg.streaming = false;
-    isStreaming.value = false;
-    activeAbortController = null;
-    options?.onTerminalSuccess?.();
-    void refreshSessionsSilent();
-    void scrollToBottom();
-  },
-  onError(err) {
-    assistantMsg.streaming = false;
-    isStreaming.value = false;
-    activeAbortController = null;
-    if (!assistantMsg.content.trim()) {
-      assistantMsg.content = err.message || '服务暂时繁忙，请稍后再试或转人工工单。';
-    }
-    options?.onTerminalError?.(err.code);
-    ElMessage.error(err.message || '客服回复异常');
-    void scrollToBottom();
-  },
-  onAbort() {
-    assistantMsg.streaming = false;
-    isStreaming.value = false;
-    activeAbortController = null;
-    if (!assistantMsg.content.trim()) {
-      assistantMsg.content = '已停止本次回复生成。';
-    }
-  },
-  onAuthExpired() {
-    drawerOpen.value = false;
-    resetWidgetState();
-    void router.replace({
-      path: '/login',
-      query: { redirect: route.fullPath }
-    });
-  }
-});
+  };
+};
 
 const sendMessage = async (rawText?: string, forceTicket = false) => {
   if (isStreaming.value || resumingInterrupt.value) return;
@@ -432,7 +494,7 @@ const syncExpiredInterrupt = (sourceMsg: CsMessage, sessionId: string, code?: st
   }
 };
 
-const handleConfirmOrder = async (sourceMsg: CsMessage, payload: { addressId: number }) => {
+const handleConfirmOrder = async (sourceMsg: CsMessage, payload: { addressId: CsEntityId }) => {
   if (resumingInterrupt.value || isStreaming.value || !currentSessionId.value) return;
   resumingInterrupt.value = true;
   const sessionId = currentSessionId.value;
@@ -503,19 +565,21 @@ const handleQuickBuy = (product: CsProductCardItem) => {
   void sendMessage(`帮我买这件「${product.product_name}」`);
 };
 
-const handleViewProduct = (productId: number) => {
+const handleViewProduct = (productId: CsEntityId) => {
   drawerOpen.value = false;
   void router.push(`/product/${productId}`);
 };
 
 const handleGoPayment = (orderNo: string) => {
+  clearAutoRedirectTimer();
   drawerOpen.value = false;
   void router.push({ path: '/order_payment', query: { orderNo } });
 };
 
-const handleManageAddress = () => {
+const handleManageAddress = (redirectUrl?: string) => {
+  clearAutoRedirectTimer();
   drawerOpen.value = false;
-  void router.push('/user/account/address');
+  void router.push(redirectUrl || '/user/account/address');
 };
 
 const handleOpenTickets = (ticketId?: string | null) => {
@@ -547,6 +611,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  clearAutoRedirectTimer();
   abortActiveStream();
 });
 </script>
