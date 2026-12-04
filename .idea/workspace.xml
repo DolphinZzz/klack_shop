@@ -5,10 +5,28 @@
   </component>
   <component name="ChangeListManager">
     <list default="true" id="8bce5aa7-6768-460c-b7e9-b3e4870c0e7e" name="Changes" comment="">
-      <change beforePath="$PROJECT_DIR$/.idea/library_system.iml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/library_system.iml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/.idea/vcs.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/vcs.xml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/.env.deploy.example" beforeDir="false" afterPath="$PROJECT_DIR$/.env.deploy.example" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/图书商城系统论文初稿.md" beforeDir="false" afterPath="$PROJECT_DIR$/图书商城系统论文初稿.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/docker-compose.yaml" beforeDir="false" afterPath="$PROJECT_DIR$/docker-compose.yaml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-agent/.env.example" beforeDir="false" afterPath="$PROJECT_DIR$/sz-agent/.env.example" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-agent/MVP_GUIDE.md" beforeDir="false" afterPath="$PROJECT_DIR$/sz-agent/MVP_GUIDE.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-agent/app/agents/after_sales_advisor.py" beforeDir="false" afterPath="$PROJECT_DIR$/sz-agent/app/agents/after_sales_advisor.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-agent/app/agents/chitchat.py" beforeDir="false" afterPath="$PROJECT_DIR$/sz-agent/app/agents/chitchat.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-agent/app/agents/human_handoff.py" beforeDir="false" afterPath="$PROJECT_DIR$/sz-agent/app/agents/human_handoff.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-agent/app/agents/orchestrator.py" beforeDir="false" afterPath="$PROJECT_DIR$/sz-agent/app/agents/orchestrator.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-agent/app/agents/recommend_order.py" beforeDir="false" afterPath="$PROJECT_DIR$/sz-agent/app/agents/recommend_order.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-agent/app/agents/schemas.py" beforeDir="false" afterPath="$PROJECT_DIR$/sz-agent/app/agents/schemas.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-agent/app/agents/shopping_tools.py" beforeDir="false" afterPath="$PROJECT_DIR$/sz-agent/app/agents/shopping_tools.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-agent/app/core/config.py" beforeDir="false" afterPath="$PROJECT_DIR$/sz-agent/app/core/config.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-agent/app/main.py" beforeDir="false" afterPath="$PROJECT_DIR$/sz-agent/app/main.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-agent/app/modules/client_compat/router.py" beforeDir="false" afterPath="$PROJECT_DIR$/sz-agent/app/modules/client_compat/router.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-agent/pyproject.toml" beforeDir="false" afterPath="$PROJECT_DIR$/sz-agent/pyproject.toml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-agent/uv.lock" beforeDir="false" afterPath="$PROJECT_DIR$/sz-agent/uv.lock" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-pc/src/api/modules/cs.ts" beforeDir="false" afterPath="$PROJECT_DIR$/sz-pc/src/api/modules/cs.ts" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-pc/src/api/types/cs.ts" beforeDir="false" afterPath="$PROJECT_DIR$/sz-pc/src/api/types/cs.ts" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-pc/src/components/CustomerService/ChatMessageCards.vue" beforeDir="false" afterPath="$PROJECT_DIR$/sz-pc/src/components/CustomerService/ChatMessageCards.vue" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-pc/src/components/CustomerService/CustomerServiceWidget.vue" beforeDir="false" afterPath="$PROJECT_DIR$/sz-pc/src/components/CustomerService/CustomerServiceWidget.vue" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sz-pc/src/components/CustomerService/MyTicketPanel.vue" beforeDir="false" afterPath="$PROJECT_DIR$/sz-pc/src/components/CustomerService/MyTicketPanel.vue" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -29,12 +47,12 @@
     &quot;assignee&quot;: &quot;DolphinZzz&quot;
   }
 }</component>
-  <component name="GithubPullRequestsUISettings">{
-  &quot;selectedUrlAndAccountId&quot;: {
-    &quot;url&quot;: &quot;https://github.com/feiyuchuixue/sz-boot-parent.git&quot;,
-    &quot;accountId&quot;: &quot;b466fc21-3f05-44cf-ad66-3b644cbbdb0c&quot;
+  <component name="GithubPullRequestsUISettings"><![CDATA[{
+  "selectedUrlAndAccountId": {
+    "url": "git@github.com:DolphinZzz/klack_shop.git",
+    "accountId": "28185efc-c35a-47e4-b34f-44be4bb0fbaa"
   }
-}</component>
+}]]></component>
   <component name="KubernetesApiPersistence">{}</component>
   <component name="KubernetesApiProvider">{
   &quot;isMigrated&quot;: true
@@ -58,34 +76,34 @@
     <option name="showLibraryContents" value="true" />
     <option name="showVisibilityIcons" value="true" />
   </component>
-  <component name="PropertiesComponent">{
-  &quot;keyToString&quot;: {
-    &quot;ModuleVcsDetector.initialDetectionPerformed&quot;: &quot;true&quot;,
-    &quot;RequestMappingsPanelOrder0&quot;: &quot;0&quot;,
-    &quot;RequestMappingsPanelOrder1&quot;: &quot;1&quot;,
-    &quot;RequestMappingsPanelWidth0&quot;: &quot;75&quot;,
-    &quot;RequestMappingsPanelWidth1&quot;: &quot;75&quot;,
-    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
-    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
-    &quot;RunOnceActivity.typescript.service.memoryLimit.init&quot;: &quot;true&quot;,
-    &quot;Spring Boot.AdminApplication.executor&quot;: &quot;Run&quot;,
-    &quot;codeWithMe.voiceChat.enabledByDefault&quot;: &quot;false&quot;,
-    &quot;git-widget-placeholder&quot;: &quot;master&quot;,
-    &quot;kotlin-language-version-configured&quot;: &quot;true&quot;,
-    &quot;last_opened_file_path&quot;: &quot;/Users/car/Project/library_system&quot;,
-    &quot;node.js.detected.package.eslint&quot;: &quot;true&quot;,
-    &quot;node.js.detected.package.tslint&quot;: &quot;true&quot;,
-    &quot;node.js.selected.package.eslint&quot;: &quot;(autodetect)&quot;,
-    &quot;node.js.selected.package.tslint&quot;: &quot;(autodetect)&quot;,
-    &quot;nodejs_package_manager_path&quot;: &quot;npm&quot;,
-    &quot;prettierjs.PrettierConfiguration.Package&quot;: &quot;D:\\project\\library_system\\sz-admin\\node_modules\\prettier&quot;,
-    &quot;project.structure.last.edited&quot;: &quot;Modules&quot;,
-    &quot;project.structure.proportion&quot;: &quot;0.15&quot;,
-    &quot;project.structure.side.proportion&quot;: &quot;0.2&quot;,
-    &quot;settings.editor.selected.configurable&quot;: &quot;MavenSettings&quot;,
-    &quot;vue.rearranger.settings.migration&quot;: &quot;true&quot;
+  <component name="PropertiesComponent"><![CDATA[{
+  "keyToString": {
+    "ModuleVcsDetector.initialDetectionPerformed": "true",
+    "RequestMappingsPanelOrder0": "0",
+    "RequestMappingsPanelOrder1": "1",
+    "RequestMappingsPanelWidth0": "75",
+    "RequestMappingsPanelWidth1": "75",
+    "RunOnceActivity.ShowReadmeOnStart": "true",
+    "RunOnceActivity.git.unshallow": "true",
+    "RunOnceActivity.typescript.service.memoryLimit.init": "true",
+    "Spring Boot.AdminApplication.executor": "Debug",
+    "codeWithMe.voiceChat.enabledByDefault": "false",
+    "git-widget-placeholder": "master",
+    "kotlin-language-version-configured": "true",
+    "last_opened_file_path": "/Users/car/Project/KlackShop",
+    "node.js.detected.package.eslint": "true",
+    "node.js.detected.package.tslint": "true",
+    "node.js.selected.package.eslint": "(autodetect)",
+    "node.js.selected.package.tslint": "(autodetect)",
+    "nodejs_package_manager_path": "npm",
+    "prettierjs.PrettierConfiguration.Package": "D:\\project\\library_system\\sz-admin\\node_modules\\prettier",
+    "project.structure.last.edited": "Project",
+    "project.structure.proportion": "0.15",
+    "project.structure.side.proportion": "0.2",
+    "settings.editor.selected.configurable": "MavenSettings",
+    "vue.rearranger.settings.migration": "true"
   }
-}</component>
+}]]></component>
   <component name="ReactorSettings">
     <option name="notificationShown" value="true" />
   </component>
@@ -133,6 +151,7 @@
       <workItem from="1785404091244" duration="156000" />
       <workItem from="1795189489807" duration="7000" />
       <workItem from="1795192002668" duration="49000" />
+      <workItem from="1796367464308" duration="329000" />
     </task>
     <servers />
   </component>

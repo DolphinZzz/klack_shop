@@ -54,7 +54,13 @@ public class SaTokenConfig implements WebMvcConfigurer {
                     StpUserTokenRedisUtil.checkToken();
                 }))
                 .addPathPatterns("/client/**", "/**/front/**")
-                .excludePathPatterns("/internal/agent/**", "/error")
+                .excludePathPatterns(
+                        "/internal/agent/**",
+                        "/error",
+                        "/client/cs/sessions",
+                        "/client/cs/sessions/*",
+                        "/client/cs/sessions/*/messages",
+                        "/client/cs/sessions/*/chat/stream")
                 .excludePathPatterns(new ArrayList<>(whitelistProperties.getWhitelist()));
         // 管理端 拦截 (排除 /front/ 与 /internal/agent/**)
         registry.addInterceptor(new MySaInterceptor(handler -> StpUtil.checkLogin()))

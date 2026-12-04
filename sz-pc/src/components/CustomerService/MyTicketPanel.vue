@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { ArrowLeft, Refresh, Tickets } from '@element-plus/icons-vue';
+import { ArrowLeft, Refresh, Tickets, User } from '@element-plus/icons-vue';
 import { getCsTicketDetailApi, listCsTicketsApi, replyCsTicketApi } from '@/api/modules/cs';
 import type { CsTicketDetail, CsTicketSummary } from '@/api/types/cs';
+import { useAuthStore } from '@/stores/modules/auth';
+
+const authStore = useAuthStore();
 
 const props = withDefaults(
   defineProps<{
@@ -17,6 +20,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'consumed-focus'): void;
+  (e: 'go-login'): void;
 }>();
 
 const loadingList = ref(false);
@@ -79,6 +83,7 @@ const canReply = computed(() => {
 });
 
 const fetchTickets = async () => {
+  if (!authStore.isLogin) return;
   const reqSeq = ++listReqSeq;
   loadingList.value = true;
   try {
@@ -167,7 +172,7 @@ const submitFollowup = async () => {
 watch(
   () => props.active,
   isActive => {
-    if (isActive) {
+    if (isActive && authStore.isLogin) {
       void fetchTickets();
       if (props.focusTicketId) {
         void openTicketDetail(props.focusTicketId);
@@ -181,7 +186,7 @@ watch(
 watch(
   () => props.focusTicketId,
   ticketId => {
-    if (props.active && ticketId) {
+    if (props.active && authStore.isLogin && ticketId) {
       void openTicketDetail(ticketId);
       emit('consumed-focus');
     }
@@ -191,8 +196,20 @@ watch(
 
 <template>
   <div class="cs-ticket-panel">
+    <!-- 访客未登录提示 -->
+    <div v-if="!authStore.isLogin" class="cs-empty-tickets">
+      <el-icon class="cs-empty-icon"><User /></el-icon>
+      <p>登录后查看我的工单</p>
+      <span>工单与您的商城账号绑定，登录即可提交人工工单并跟踪处理进度</span>
+      <div style="margin-top: 14px">
+        <el-button type="primary" size="small" round @click="emit('go-login')">
+          立即登录
+        </el-button>
+      </div>
+    </div>
+
     <!-- 工单详情视图 -->
-    <template v-if="selectedDetail">
+    <template v-else-if="selectedDetail">
       <div class="cs-detail-topbar">
         <button type="button" class="cs-back-btn" @click="clearDetail">
           <el-icon><ArrowLeft /></el-icon>

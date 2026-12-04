@@ -203,6 +203,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       TZ: Asia/Shanghai
       APP_HOST: 0.0.0.0
@@ -210,6 +212,8 @@ services:
       APP_DEBUG: "false"
       LOGGING_LEVEL: ${LOGGING_LEVEL:-INFO}
       POSTGRES_DSN: postgresql+asyncpg://${POSTGRES_USER:-kada}:${POSTGRES_PASSWORD:-kada_pass}@postgres:5432/${POSTGRES_DB:-kada_cs}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-123456}@redis:6379/${AGENT_REDIS_DATABASE:-1}
+      GUEST_SESSION_TTL_SECONDS: ${GUEST_SESSION_TTL_SECONDS:-86400}
       AGENT_INTERNAL_SECRET: ${AGENT_INTERNAL_SECRET:-change-this-internal-secret}
       JAVA_INTERNAL_BASE_URL: http://sz-service-admin:9991/api
       JAVA_INTERNAL_TIMEOUT_SECONDS: ${JAVA_INTERNAL_TIMEOUT_SECONDS:-15}

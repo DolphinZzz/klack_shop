@@ -77,6 +77,36 @@ class LoggingSettings(EnvSettings):
     level: str = Field(alias="LOGGING_LEVEL", default="INFO")
 
 
+class RedisSettings(EnvSettings):
+    """Redis 连接与访客临时会话 TTL 配置。"""
+
+    url: str = Field(
+        alias="REDIS_URL",
+        default="redis://:123456@127.0.0.1:6379/1",
+    )
+    guest_session_ttl_seconds: int = Field(
+        alias="GUEST_SESSION_TTL_SECONDS",
+        default=86400,
+        ge=60,
+    )
+    guest_max_sessions: int = Field(
+        alias="GUEST_MAX_SESSIONS",
+        default=20,
+        ge=1,
+        le=100,
+    )
+    guest_max_messages: int = Field(
+        alias="GUEST_MAX_MESSAGES",
+        default=60,
+        ge=4,
+        le=200,
+    )
+    key_prefix: str = Field(
+        alias="REDIS_GUEST_KEY_PREFIX",
+        default="kada:cs:guest",
+    )
+
+
 class MallSettings(EnvSettings):
     """Java 商城内网接口配置。"""
 
@@ -127,6 +157,7 @@ class Settings(BaseSettings):
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
+    redis: RedisSettings = Field(default_factory=RedisSettings)
     mall: MallSettings = Field(default_factory=MallSettings)
     rag: RAGSettings = Field(default_factory=RAGSettings)
 

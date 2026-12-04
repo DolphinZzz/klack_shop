@@ -53,11 +53,13 @@ public class AgentProxyService {
 
     public static final String HEADER_INTERNAL_SECRET = "X-Internal-Secret";
     public static final String HEADER_USER_ID = "X-User-Id";
+    public static final String HEADER_GUEST_ID = "X-Guest-Id";
     public static final String HEADER_ADMIN_ID = "X-Admin-Id";
     public static final String HEADER_ADMIN_NAME = "X-Admin-Name";
     public static final String HEADER_REQUEST_ID = "X-Request-Id";
 
     private static final Pattern SAFE_PATH_SEGMENT_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]{1,64}$");
+    private static final Pattern SAFE_GUEST_ID_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]{8,64}$");
     private static final long DEFAULT_STREAM_TIMEOUT_MS = 300_000L;
     private static final Duration JSON_REQUEST_TIMEOUT = Duration.ofSeconds(30);
     private static final Duration MULTIPART_REQUEST_TIMEOUT = Duration.ofSeconds(60);
@@ -69,6 +71,7 @@ public class AgentProxyService {
     private static final Set<String> STRIPPED_REQUEST_HEADERS = Set.of(
             "x-internal-secret",
             "x-user-id",
+            "x-guest-id",
             "x-admin-id",
             "x-admin-name",
             "x-request-id",
@@ -115,16 +118,24 @@ public class AgentProxyService {
     }
 
     /**
-     * 服务端可信身份上下文（用户端仅设置 userId，管理端仅设置 adminId + adminName）
+     * 服务端可信身份上下文（用户端设置 userId 或访客 guestId，管理端设置 adminId + adminName）
      */
-    public record ProxyIdentity(Long userId, Long adminId, String adminName) {
+    public record ProxyIdentity(Long userId, Long adminId, String adminName, String guestId) {
+
+        public ProxyIdentity(Long userId, Long adminId, String adminName) {
+            this(userId, adminId, adminName, null);
+        }
 
         public static ProxyIdentity client(long userId) {
-            return new ProxyIdentity(userId, null, null);
+            return new ProxyIdentity(userId, null, null, null);
+        }
+
+        public static ProxyIdentity guest(String guestId) {
+            return new ProxyIdentity(null, null, null, requireSafeGuestId(guestId));
         }
 
         public static ProxyIdentity admin(long adminId, String adminName) {
-            return new ProxyIdentity(null, adminId, adminName);
+            return new ProxyIdentity(null, adminId, adminName, null);
         }
     }
 
@@ -359,6 +370,15 @@ public class AgentProxyService {
     }
 
     /**
+     * 校验访客标识为安全标识符，防止恶意伪造过长或包含非法字符的头值
+     */
+    public static String requireSafeGuestId(String value) {
+        CommonResponseEnum.INVALID.message("非法的访客标识").assertTrue(
+                value == null || !SAFE_GUEST_ID_PATTERN.matcher(value).matches());
+        return value;
+    }
+
+    /**
      * 使用 RFC 3986 百分号编码（空格编为 %20），匹配 Python urllib.parse.unquote
      */
     public static String encodeAdminName(String adminName) {
@@ -530,6 +550,8 @@ public class AgentProxyService {
         if (identity != null) {
             if (identity.userId() != null) {
                 builder.header(HEADER_USER_ID, String.valueOf(identity.userId()));
+            } else if (identity.guestId() != null && !identity.guestId().isBlank()) {
+                builder.header(HEADER_GUEST_ID, identity.guestId());
             }
             if (identity.adminId() != null) {
                 builder.header(HEADER_ADMIN_ID, String.valueOf(identity.adminId()));

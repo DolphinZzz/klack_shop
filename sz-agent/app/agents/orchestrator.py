@@ -92,15 +92,19 @@ def fallback_node(state: CustomerAgentState) -> dict:
     }
 
 
-async def init_customer_agent(checkpointer):
-    """组装并编译咔嗒造物客服主 StateGraph。"""
+async def init_customer_agent(checkpointer, *, guest_mode: bool = False):
+    """组装并编译咔嗒造物客服主 StateGraph（支持已登录持久化图与访客无状态图）。"""
+    use_checkpointer = checkpointer is not None
     builder = StateGraph(CustomerAgentState)
 
     builder.add_node("route", route_node)
-    builder.add_node("chitchat", init_chitchat_agent())
-    builder.add_node("recommend_order", await init_recommend_order_agent())
-    builder.add_node("after_sales", await init_after_sales_advisor())
-    builder.add_node("human_handoff", init_human_handoff_agent())
+    builder.add_node("chitchat", init_chitchat_agent(use_checkpointer=use_checkpointer))
+    builder.add_node("recommend_order", await init_recommend_order_agent(guest_mode=guest_mode))
+    builder.add_node(
+        "after_sales",
+        await init_after_sales_advisor(use_checkpointer=use_checkpointer, guest_mode=guest_mode),
+    )
+    builder.add_node("human_handoff", init_human_handoff_agent(guest_mode=guest_mode))
     builder.add_node("fallback", fallback_node)
 
     builder.add_edge(START, "route")

@@ -22,8 +22,17 @@ AFTER_SALES_SYSTEM_PROMPT = """
 5. 智能客服无法代为确认支付或操作扣款，若用户要求代为支付或确认付款，必须明确拒绝并引导前往商城订单支付页面自行完成。
 """.strip()
 
+GUEST_AFTER_SALES_ADDON = """
 
-async def init_after_sales_advisor() -> CompiledStateGraph:
+6. 访客说明：当前对话来自未登录访客，可正常解答退换货、发货时效、运费、消法等商城通用规则；若访客请求查询本人订单/物流或提交个人售后与人工工单，请礼貌告知访客暂无法访问个人账户订单与工单，引导其先登录商城账号后再查询或办理。
+""".rstrip()
+
+
+async def init_after_sales_advisor(
+    *,
+    use_checkpointer: bool = True,
+    guest_mode: bool = False,
+) -> CompiledStateGraph:
     """构建并编译挂载混合 RAG 检索工具的售后规则顾问 Agent。"""
     model = init_chat_model(
         model=settings.llm.chat_model,
@@ -32,11 +41,16 @@ async def init_after_sales_advisor() -> CompiledStateGraph:
         base_url=settings.llm.base_url,
         temperature=0.2,
     )
+    system_prompt = (
+        AFTER_SALES_SYSTEM_PROMPT + GUEST_AFTER_SALES_ADDON
+        if guest_mode
+        else AFTER_SALES_SYSTEM_PROMPT
+    )
     agent = create_agent(
         model=model,
         tools=[retrieve_policy_clause],
-        checkpointer=True,
-        system_prompt=AFTER_SALES_SYSTEM_PROMPT,
+        checkpointer=use_checkpointer,
+        system_prompt=system_prompt,
     )
-    logger.info("售后规则顾问 Agent (RAG) 初始化完成")
+    logger.info("售后规则顾问 Agent (RAG) 初始化完成 (guest_mode=%s)", guest_mode)
     return agent

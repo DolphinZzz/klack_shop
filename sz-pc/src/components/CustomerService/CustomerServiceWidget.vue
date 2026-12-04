@@ -71,12 +71,21 @@ const clearAutoRedirectTimer = () => {
 
 const isHidden = computed(() => route.path === '/login');
 
-const quickPrompts = [
-  '推荐一款适合打游戏的机械键盘',
-  '帮我查一下最近一笔订单状态',
-  '键盘 7 天无理由退换货怎么算？',
-  '申请转人工客服处理'
-];
+const quickPrompts = computed(() =>
+  authStore.isLogin
+    ? [
+        '推荐一款适合打游戏的机械键盘',
+        '帮我查一下最近一笔订单状态',
+        '键盘 7 天无理由退换货怎么算？',
+        '申请转人工客服处理'
+      ]
+    : [
+        '推荐一款适合打游戏的机械键盘',
+        '预算 500 左右有什么静音红轴键盘推荐？',
+        '键盘 7 天无理由退换货怎么算？',
+        '机械键盘发货时效和保修政策是什么？'
+      ]
+);
 
 const scrollToBottom = async () => {
   await nextTick();
@@ -192,7 +201,6 @@ const createNewSession = async (): Promise<CsSession | null> => {
 };
 
 const initializeChatIfNeeded = async () => {
-  if (!authStore.isLogin) return;
   if (sessions.value.length > 0 && currentSessionId.value) return;
 
   loadingSessions.value = true;
@@ -214,16 +222,18 @@ const initializeChatIfNeeded = async () => {
 };
 
 const handleToggleWidget = () => {
-  if (!authStore.isLogin) {
-    ElMessage.info('请先登录后使用智能客服');
-    void router.push({
-      path: '/login',
-      query: { redirect: route.fullPath }
-    });
-    return;
-  }
   drawerOpen.value = true;
   void initializeChatIfNeeded();
+};
+
+const handleGoLogin = (redirectUrl?: string) => {
+  clearAutoRedirectTimer();
+  drawerOpen.value = false;
+  const loginPath = redirectUrl && redirectUrl.startsWith('/login') ? redirectUrl : '/login';
+  void router.push({
+    path: loginPath,
+    query: { redirect: route.fullPath }
+  });
 };
 
 const handleSwitchSession = async (sessionId: string) => {
@@ -410,6 +420,20 @@ const buildStreamHandlers = (
       assistantMsg.streaming = false;
       isStreaming.value = false;
       activeAbortController = null;
+      if (
+        !authStore.isLogin &&
+        (err.code === 'UPSTREAM_404' || err.code === 'HTTP_404' || err.code === 'CHAT_THREAD_NOT_FOUND')
+      ) {
+        assistantMsg.content = '访客临时会话已过期，正在为您创建新会话，请重新发送问题。';
+        sessions.value = sessions.value.filter(s => s.id !== sessionId);
+        if (currentSessionId.value === sessionId) {
+          currentSessionId.value = '';
+          void createNewSession();
+        }
+        ElMessage.warning('访客临时会话已过期，已为您新建会话');
+        void scrollToBottom();
+        return;
+      }
       if (!assistantMsg.content.trim()) {
         assistantMsg.content = err.message || '服务暂时繁忙，请稍后再试或转人工工单。';
       }
@@ -482,6 +506,11 @@ const sendMessage = async (rawText?: string, forceTicket = false) => {
 
 const handleHandoffClick = () => {
   if (isStreaming.value || resumingInterrupt.value) return;
+  if (!authStore.isLogin) {
+    ElMessage.info('请先登录商城账号后再转接人工客服并提交工单');
+    handleGoLogin();
+    return;
+  }
   const text = draftInput.value.trim() || '请帮我转接人工客服处理';
   draftInput.value = '';
   void sendMessage(text, true);
@@ -562,6 +591,11 @@ const handleCancelOrder = async (sourceMsg: CsMessage) => {
 
 const handleQuickBuy = (product: CsProductCardItem) => {
   if (isStreaming.value || resumingInterrupt.value) return;
+  if (!authStore.isLogin) {
+    ElMessage.info('请先登录商城账号后再由客服代下单');
+    handleGoLogin();
+    return;
+  }
   void sendMessage(`帮我买这件「${product.product_name}」`);
 };
 
@@ -603,9 +637,12 @@ const handleInputKeydown = (event: Event | KeyboardEvent) => {
 watch(
   () => authStore.token,
   (newToken, oldToken) => {
-    if (!newToken || (oldToken && newToken !== oldToken)) {
+    if (newToken === oldToken) return;
+    resetWidgetState();
+    if (!newToken) {
       drawerOpen.value = false;
-      resetWidgetState();
+    } else if (drawerOpen.value) {
+      void initializeChatIfNeeded();
     }
   }
 );
@@ -735,12 +772,25 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
+          <div v-if="!authStore.isLogin" class="kc-cs-guest-banner">
+            <span>访客模式（记录临时保存，到期清理）</span>
+            <button type="button" class="kc-cs-guest-login-btn" @click="handleGoLogin()">
+              立即登录
+            </button>
+          </div>
+
           <div ref="messagesContainerRef" v-loading="loadingMessages" class="kc-cs-messages">
             <!-- 首屏空状态与快捷引导 -->
             <div v-if="!loadingMessages && messages.length === 0" class="kc-cs-welcome">
               <div class="kc-cs-welcome-badge kc-mono">ONLINE · READY</div>
               <h3>你好，我是咔嗒外设导购与售后顾问</h3>
-              <p>可以帮你挑选键鼠装备、核对实时库存并直接下单，也支持查询订单物流与售后退换政策。</p>
+              <p>
+                {{
+                  authStore.isLogin
+                    ? '可以帮你挑选键鼠装备、核对实时库存并直接下单，也支持查询订单物流与售后退换政策。'
+                    : '可以帮你挑选键鼠装备、核对实时库存并解答售后规则；登录后解锁客服代下单与工单服务。'
+                }}
+              </p>
               <div class="kc-cs-quick-chips">
                 <button
                   v-for="prompt in quickPrompts"
@@ -786,6 +836,7 @@ onBeforeUnmount(() => {
                   :interrupt-payload="msg.interrupt_payload"
                   :interrupt-status="msg.interruptStatus"
                   :resuming-interrupt="resumingInterrupt"
+                  :is-guest="!authStore.isLogin"
                   @view-product="handleViewProduct"
                   @quick-buy="handleQuickBuy"
                   @confirm-order="handleConfirmOrder(msg, $event)"
@@ -793,6 +844,7 @@ onBeforeUnmount(() => {
                   @go-payment="handleGoPayment"
                   @open-tickets="handleOpenTickets"
                   @manage-address="handleManageAddress"
+                  @go-login="handleGoLogin"
                 />
               </div>
             </div>
@@ -855,6 +907,7 @@ onBeforeUnmount(() => {
             :active="drawerOpen && activeTab === 'tickets'"
             :focus-ticket-id="focusTicketId"
             @consumed-focus="focusTicketId = null"
+            @go-login="handleGoLogin"
           />
         </div>
       </div>
@@ -1021,6 +1074,35 @@ onBeforeUnmount(() => {
   background: var(--kc-surface);
   border-bottom: 1px solid var(--kc-divider);
   flex-shrink: 0;
+}
+
+.kc-cs-guest-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 14px;
+  background: rgba(255, 77, 0, 0.06);
+  border-bottom: 1px solid var(--kc-accent-border);
+  font-size: 11px;
+  color: var(--kc-text-secondary);
+  flex-shrink: 0;
+}
+
+.kc-cs-guest-login-btn {
+  border: 1px solid var(--kc-accent);
+  background: var(--kc-accent);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.kc-cs-guest-login-btn:hover {
+  background: var(--kc-accent-hover);
 }
 
 .kc-cs-session-select {

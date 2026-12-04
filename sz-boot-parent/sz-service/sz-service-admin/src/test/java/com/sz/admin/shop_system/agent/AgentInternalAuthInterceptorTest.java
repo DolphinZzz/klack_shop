@@ -122,15 +122,19 @@ class AgentInternalAuthInterceptorTest {
     }
 
     @Test
-    void clientCsController_deleteSessionCarriesSaCheckLoginDebounceIgnoreAndDeleteMapping() throws Exception {
+    void clientCsController_deleteSessionSupportsGuestWithoutSaIgnoreAndKeepsTicketsProtected() throws Exception {
         Method deleteMethod = ClientCsController.class.getDeclaredMethod(
                 "deleteSession", String.class, HttpServletRequest.class);
         DeleteMapping mapping = deleteMethod.getAnnotation(DeleteMapping.class);
         assertNotNull(mapping);
         assertArrayEquals(new String[]{"/sessions/{sessionId}"}, mapping.value());
-        SaCheckLogin login = deleteMethod.getAnnotation(SaCheckLogin.class);
-        assertNotNull(login);
-        assertEquals("shop_user", login.type());
+        assertNull(deleteMethod.getAnnotation(SaCheckLogin.class));
+        assertNull(deleteMethod.getAnnotation(cn.dev33.satoken.annotation.SaIgnore.class));
         assertTrue(deleteMethod.isAnnotationPresent(DebounceIgnore.class));
+
+        Method listTicketsMethod = ClientCsController.class.getDeclaredMethod("listTickets", HttpServletRequest.class);
+        SaCheckLogin ticketLogin = listTicketsMethod.getAnnotation(SaCheckLogin.class);
+        assertNotNull(ticketLogin);
+        assertEquals("shop_user", ticketLogin.type());
     }
 }

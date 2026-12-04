@@ -73,15 +73,15 @@ class ChitChatWorkflow:
             "chitchat_count": count + 1,
         }
 
-    def build_chitchat_graph(self):
+    def build_chitchat_graph(self, *, use_checkpointer: bool = True):
         """构建并编译带有独立局部状态的闲聊子图。"""
         builder = StateGraph(ChitchatState)
         builder.add_node("chitchat", self.chitchat)
         builder.set_entry_point("chitchat")
         builder.set_finish_point("chitchat")
-        return builder.compile(checkpointer=True)
+        return builder.compile(checkpointer=use_checkpointer)
 
 
-def init_chitchat_agent():
+def init_chitchat_agent(*, use_checkpointer: bool = True):
     """初始化并返回编译后的闲聊子图。"""
-    return ChitChatWorkflow().build_chitchat_graph()
+    return ChitChatWorkflow().build_chitchat_graph(use_checkpointer=use_checkpointer)

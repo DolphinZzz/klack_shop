@@ -23,23 +23,73 @@ import type {
 } from '@/api/types/cs';
 
 const CODE_TOKEN_FAIL = 'C105';
+const GUEST_ID_STORAGE_KEY = 'kc_cs_guest_id';
+const GUEST_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
+
+/** 获取或生成并持久化浏览器端访客标识（用于未登录时将客服会话隔离保存于 Redis）。 */
+export function getOrCreateCsGuestId(): string {
+  try {
+    const existing = window.localStorage.getItem(GUEST_ID_STORAGE_KEY)?.trim() || '';
+    if (GUEST_ID_REGEX.test(existing)) {
+      return existing;
+    }
+  } catch {
+    // 忽略受限存储环境错误，降级为内存临时生成
+  }
+
+  const rawUuid =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '')
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 14)}`;
+  const generated = `guest_${rawUuid}`.slice(0, 64);
+
+  try {
+    window.localStorage.setItem(GUEST_ID_STORAGE_KEY, generated);
+  } catch {
+    // ignore storage write failure
+  }
+  return generated;
+}
+
+function buildCsSessionRequestConfig() {
+  const authStore = useAuthStore();
+  if (authStore.token) {
+    return undefined;
+  }
+  return {
+    skipAuth: true,
+    headers: {
+      'X-Guest-Id': getOrCreateCsGuestId()
+    }
+  };
+}
 
 export const listCsSessionsApi = (params?: { limit?: number; status?: string }) => {
-  return http.get<CsSessionListResponse>('/client/cs/sessions', params as Record<string, unknown>);
+  return http.get<CsSessionListResponse>(
+    '/client/cs/sessions',
+    params as Record<string, unknown>,
+    buildCsSessionRequestConfig()
+  );
 };
 
 export const createCsSessionApi = (data?: CreateCsSessionParams) => {
-  return http.post<CsSession>('/client/cs/sessions', data ?? {});
+  return http.post<CsSession>('/client/cs/sessions', data ?? {}, buildCsSessionRequestConfig());
 };
 
 export const deleteCsSessionApi = (sessionId: string) => {
   return http.delete<{ deleted: boolean; session_id: string }>(
-    `/client/cs/sessions/${encodeURIComponent(sessionId)}`
+    `/client/cs/sessions/${encodeURIComponent(sessionId)}`,
+    undefined,
+    buildCsSessionRequestConfig()
   );
 };
 
 export const getCsSessionMessagesApi = (sessionId: string) => {
-  return http.get<CsSessionMessagesResponse>(`/client/cs/sessions/${encodeURIComponent(sessionId)}/messages`);
+  return http.get<CsSessionMessagesResponse>(
+    `/client/cs/sessions/${encodeURIComponent(sessionId)}/messages`,
+    undefined,
+    buildCsSessionRequestConfig()
+  );
 };
 
 export const listCsTicketsApi = (params?: CsTicketPageQuery) => {
@@ -185,7 +235,8 @@ async function streamCsSse(
   path: string,
   body: unknown,
   handlers: CsStreamHandlers,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  allowGuest = false
 ): Promise<void> {
   const authStore = useAuthStore();
   const headers: Record<string, string> = {
@@ -194,6 +245,8 @@ async function streamCsSse(
   };
   if (authStore.token) {
     headers.Authorization = `Bearer ${authStore.token}`;
+  } else if (allowGuest) {
+    headers['X-Guest-Id'] = getOrCreateCsGuestId();
   }
 
   let response: Response;
@@ -233,7 +286,14 @@ async function streamCsSse(
     const rawText = await response.text().catch(() => '');
     const parsed = parseErrorJson(rawText);
     if (parsed?.code === CODE_TOKEN_FAIL) {
-      handleAuthExpired(parsed.message || '登录状态失效，请重新登录', handlers);
+      if (authStore.token || !allowGuest) {
+        handleAuthExpired(parsed.message || '登录状态失效，请重新登录', handlers);
+      } else {
+        handlers.onError?.({
+          code: CODE_TOKEN_FAIL,
+          message: parsed.message || '访客会话校验失败'
+        });
+      }
       return;
     }
     const errMsg =
@@ -318,7 +378,13 @@ export const streamCsChat = (
   handlers: CsStreamHandlers,
   signal?: AbortSignal
 ) => {
-  return streamCsSse(`/client/cs/sessions/${encodeURIComponent(sessionId)}/chat/stream`, payload, handlers, signal);
+  return streamCsSse(
+    `/client/cs/sessions/${encodeURIComponent(sessionId)}/chat/stream`,
+    payload,
+    handlers,
+    signal,
+    true
+  );
 };
 
 export const streamCsResume = (
@@ -331,6 +397,7 @@ export const streamCsResume = (
     `/client/cs/sessions/${encodeURIComponent(sessionId)}/resume/stream`,
     payload,
     handlers,
-    signal
+    signal,
+    false
   );
 };

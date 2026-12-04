@@ -461,6 +461,13 @@ async def prepare_order_draft(
     }
 
 
+# 访客仅可使用公开商品查询工具，物理屏蔽地址读取与代下单工具
+GUEST_SHOPPING_TOOLS = [
+    list_hot_and_popular_products,
+    search_products,
+    get_product_detail_and_skus,
+]
+
 SHOPPING_TOOLS = [
     list_hot_and_popular_products,
     search_products,

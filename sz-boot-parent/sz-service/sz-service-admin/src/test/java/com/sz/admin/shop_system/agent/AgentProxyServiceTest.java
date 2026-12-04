@@ -18,6 +18,7 @@ import com.sz.core.common.entity.LoginUser;
 import com.sz.core.common.exception.GlobalExceptionHandler;
 import com.sz.core.common.exception.common.BusinessException;
 import com.sz.security.core.util.LoginUtils;
+import com.sz.security.util.StpUserTokenRedisUtil;
 import com.sz.security.util.StpUserUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -434,10 +435,12 @@ class AgentProxyServiceTest {
         AgentProxyService proxyService = new AgentProxyService(createProperties(server));
         MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new ClientCsController(proxyService)).build();
 
-        try (MockedStatic<StpUserUtil> stpUserMock = mockStatic(StpUserUtil.class)) {
+        try (MockedStatic<StpUserUtil> stpUserMock = mockStatic(StpUserUtil.class);
+             MockedStatic<StpUserTokenRedisUtil> tokenRedisMock = mockStatic(StpUserTokenRedisUtil.class)) {
             stpUserMock.when(StpUserUtil::getLoginIdAsLong).thenReturn(10086L);
 
             MvcResult asyncResult = mockMvc.perform(post("/client/cs/sessions/sess-1/chat/stream")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer test-jwt")
                             .accept(MediaType.TEXT_EVENT_STREAM, MediaType.APPLICATION_JSON)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"message\":\"推荐键盘\"}"))
@@ -460,10 +463,17 @@ class AgentProxyServiceTest {
 
     @Test
     void controllers_enforceExpectedAuthDebounceAndPermissionsAnnotations() {
+        Set<String> guestCapableClientMethods = Set.of(
+                "listSessions",
+                "createSession",
+                "deleteSession",
+                "listMessages",
+                "chatStream");
         int clientEndpoints = 0;
         for (Method method : ClientCsController.class.getDeclaredMethods()) {
             boolean isEndpoint = method.isAnnotationPresent(GetMapping.class)
                     || method.isAnnotationPresent(PostMapping.class)
+                    || method.isAnnotationPresent(DeleteMapping.class)
                     || method.isAnnotationPresent(RequestMapping.class);
             if (!isEndpoint) {
                 continue;
@@ -471,13 +481,17 @@ class AgentProxyServiceTest {
             clientEndpoints++;
             assertFalse(method.isAnnotationPresent(SaIgnore.class),
                     () -> method.getName() + " must NOT carry @SaIgnore");
-            SaCheckLogin checkLogin = method.getAnnotation(SaCheckLogin.class);
-            assertNotNull(checkLogin, () -> method.getName() + " must carry @SaCheckLogin");
-            assertEquals("shop_user", checkLogin.type());
             assertTrue(method.isAnnotationPresent(DebounceIgnore.class),
                     () -> method.getName() + " must carry @DebounceIgnore");
+            SaCheckLogin checkLogin = method.getAnnotation(SaCheckLogin.class);
+            if (guestCapableClientMethods.contains(method.getName())) {
+                assertNull(checkLogin, () -> method.getName() + " supports guests and must NOT force @SaCheckLogin");
+            } else {
+                assertNotNull(checkLogin, () -> method.getName() + " must carry @SaCheckLogin");
+                assertEquals("shop_user", checkLogin.type());
+            }
         }
-        assertEquals(8, clientEndpoints);
+        assertEquals(9, clientEndpoints);
 
         Map<String, String> expectedAdminPermissions = Map.ofEntries(
                 Map.entry("listTickets", "cs.ticket.query_table"),
@@ -650,10 +664,12 @@ class AgentProxyServiceTest {
                         new MappingJackson2HttpMessageConverter(mapper))
                 .build();
 
-        try (MockedStatic<StpUserUtil> stpUserMock = mockStatic(StpUserUtil.class)) {
+        try (MockedStatic<StpUserUtil> stpUserMock = mockStatic(StpUserUtil.class);
+             MockedStatic<StpUserTokenRedisUtil> tokenRedisMock = mockStatic(StpUserTokenRedisUtil.class)) {
             stpUserMock.when(StpUserUtil::getLoginIdAsLong).thenReturn(10086L);
 
             mockMvc.perform(post("/client/cs/sessions/bad$id/chat/stream")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer test-jwt")
                             .accept(MediaType.APPLICATION_JSON)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"message\":\"hi\"}"))
@@ -718,5 +734,109 @@ class AgentProxyServiceTest {
         assertTrue(capturedBodies.stream().anyMatch(b -> b.contains("filename=\"ab.pdf\"")));
         assertTrue(capturedBodies.stream().anyMatch(b -> b.contains("filename=\"law.pdf\"")));
         assertTrue(capturedBodies.stream().noneMatch(b -> b.contains("fakepath") || b.contains("\0")));
+    }
+
+    @Test
+    void forwardJson_supportsGuestIdentityAndStripsSpoofedHeaders() throws Exception {
+        HttpServer server = startStubServer();
+        Map<String, List<String>> capturedHeaders = new ConcurrentHashMap<>();
+        server.createContext("/internal/cs/client/sessions", exchange -> {
+            capturedHeaders.clear();
+            exchange.getRequestHeaders().forEach((k, v) -> capturedHeaders.put(k.toLowerCase(), List.copyOf(v)));
+            byte[] resp = "{\"items\":[]}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, resp.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(resp);
+            }
+        });
+
+        AgentProxyService proxyService = new AgentProxyService(createProperties(server));
+
+        // 1. 访客身份透传 X-Guest-Id 且剥离客户端伪造的 X-User-Id
+        HttpHeaders spoofedForGuest = new HttpHeaders();
+        spoofedForGuest.set("X-User-Id", "88888");
+        spoofedForGuest.set("X-Guest-Id", "spoofed_guest");
+        ResponseEntity<byte[]> guestResp = proxyService.forwardJson(
+                HttpMethod.GET,
+                "/internal/cs/client/sessions",
+                null,
+                spoofedForGuest,
+                null,
+                ProxyIdentity.guest("guest_real_123456"));
+        assertEquals(200, guestResp.getStatusCode().value());
+        assertNull(capturedHeaders.get("x-user-id"));
+        assertEquals(List.of("guest_real_123456"), capturedHeaders.get("x-guest-id"));
+
+        // 2. 已登录身份必须剥离客户端偷带的 X-Guest-Id
+        HttpHeaders spoofedForClient = new HttpHeaders();
+        spoofedForClient.set("X-Guest-Id", "guest_spoofed_999");
+        ResponseEntity<byte[]> clientResp = proxyService.forwardJson(
+                HttpMethod.GET,
+                "/internal/cs/client/sessions",
+                null,
+                spoofedForClient,
+                null,
+                ProxyIdentity.client(1001L));
+        assertEquals(200, clientResp.getStatusCode().value());
+        assertEquals(List.of("1001"), capturedHeaders.get("x-user-id"));
+        assertNull(capturedHeaders.get("x-guest-id"));
+    }
+
+    @Test
+    void clientCsController_supportsGuestAndRejectsInvalidOrMissingGuestId() throws Exception {
+        HttpServer server = startStubServer();
+        Map<String, List<String>> capturedHeaders = new ConcurrentHashMap<>();
+        server.createContext("/internal/cs/client/sessions", exchange -> {
+            capturedHeaders.clear();
+            exchange.getRequestHeaders().forEach((k, v) -> capturedHeaders.put(k.toLowerCase(), List.copyOf(v)));
+            byte[] resp = "{\"items\":[]}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, resp.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(resp);
+            }
+        });
+
+        AgentProxyService proxyService = new AgentProxyService(createProperties(server));
+        ObjectMapper mapper = new ObjectMapper().configure(SerializationFeature.FAIL_ON_EMPTY_BEANS, false);
+        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new ClientCsController(proxyService))
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .setMessageConverters(
+                        new ByteArrayHttpMessageConverter(),
+                        new StringHttpMessageConverter(StandardCharsets.UTF_8),
+                        new MappingJackson2HttpMessageConverter(mapper))
+                .build();
+
+        // 1. 合法访客请求成功透传 X-Guest-Id
+        mockMvc.perform(get("/client/cs/sessions")
+                        .header(AgentProxyService.HEADER_GUEST_ID, "guest_abc12345"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isArray());
+        assertEquals(List.of("guest_abc12345"), capturedHeaders.get("x-guest-id"));
+        assertNull(capturedHeaders.get("x-user-id"));
+
+        // 2. 非法 X-Guest-Id 返回 C1008
+        mockMvc.perform(get("/client/cs/sessions")
+                        .header(AgentProxyService.HEADER_GUEST_ID, "../bad"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("C1008"));
+
+        // 3. 既无 Authorization 又无 X-Guest-Id 返回 C105
+        mockMvc.perform(get("/client/cs/sessions"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("C105"));
+
+        // 4. 同时携带过期/无效 Authorization 与 X-Guest-Id 时优先严检 Authorization，不得静默降级为访客
+        try (MockedStatic<StpUserUtil> stpUserMock = mockStatic(StpUserUtil.class);
+             MockedStatic<StpUserTokenRedisUtil> tokenRedisMock = mockStatic(StpUserTokenRedisUtil.class)) {
+            tokenRedisMock.when(StpUserTokenRedisUtil::checkToken)
+                    .thenThrow(new BusinessException(com.sz.core.common.enums.CommonResponseEnum.INVALID_TOKEN));
+            mockMvc.perform(get("/client/cs/sessions")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer expired-token")
+                            .header(AgentProxyService.HEADER_GUEST_ID, "guest_abc12345"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value("C105"));
+        }
     }
 }

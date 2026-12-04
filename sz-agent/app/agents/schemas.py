@@ -26,6 +26,8 @@ class CustomerAgentState(MessagesState):
     previous_workflow: str
     active_workflow: str
     user_id: NotRequired[int]
+    is_guest: NotRequired[bool]
+    chitchat_count: NotRequired[int]
     force_ticket: NotRequired[bool]
     pending_order_draft: NotRequired[dict[str, Any] | None]
     order_resume_payload: NotRequired[dict[str, Any] | None]

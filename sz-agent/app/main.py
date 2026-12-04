@@ -25,14 +25,18 @@ async def lifespan(app: FastAPI):
     logger.info("【%s】应用启动中...", settings.app.name)
     from app.infra.checkpointer import close_checkpointer, init_checkpointer
     from app.infra.database import close_database, init_database
+    from app.infra.redis_client import close_redis, init_redis
 
     try:
         # 1. 初始化数据库连接池并自动建表
         await init_database()
-        # 2. 初始化 LangGraph PostgreSQL 检查点保存器
+        # 2. 初始化访客 Redis 会话客户端
+        app.state.redis = await init_redis()
+        # 3. 初始化 LangGraph PostgreSQL 检查点保存器
         checkpointer = await init_checkpointer()
-        # 3. 编译主状态图并挂载到全局 app.state
+        # 4. 编译已登录用户主状态图与未登录访客无状态图并挂载到全局 app.state
         app.state.agent = await init_customer_agent(checkpointer)
+        app.state.guest_agent = await init_customer_agent(None, guest_mode=True)
         yield
     finally:
         logger.info("应用关闭中...")
@@ -41,6 +45,7 @@ async def lifespan(app: FastAPI):
 
         close_rag()
         await close_mall_client()
+        await close_redis()
         await close_database()
         await close_checkpointer()
 

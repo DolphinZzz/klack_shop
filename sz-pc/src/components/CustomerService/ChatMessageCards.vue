@@ -9,6 +9,7 @@ import {
   Location,
   ShoppingBag,
   Tickets,
+  User,
   Wallet
 } from '@element-plus/icons-vue';
 import type {
@@ -18,6 +19,7 @@ import type {
   CsEntityId,
   CsInterruptEnvelope,
   CsInterruptStatus,
+  CsLoginRequiredPayload,
   CsOrderCreatedPayload,
   CsOrderDraft,
   CsProductCardItem,
@@ -31,13 +33,15 @@ const props = withDefaults(
     interruptPayload?: CsInterruptEnvelope | Record<string, unknown> | null;
     interruptStatus?: CsInterruptStatus;
     resumingInterrupt?: boolean;
+    isGuest?: boolean;
   }>(),
   {
     cards: () => [],
     citations: () => [],
     interruptPayload: null,
     interruptStatus: 'pending',
-    resumingInterrupt: false
+    resumingInterrupt: false,
+    isGuest: false
   }
 );
 
@@ -49,6 +53,7 @@ const emit = defineEmits<{
   (e: 'go-payment', orderNo: string): void;
   (e: 'open-tickets', ticketId?: string | null): void;
   (e: 'manage-address', redirectUrl?: string): void;
+  (e: 'go-login', redirectUrl?: string): void;
 }>();
 
 const citationsExpanded = ref(false);
@@ -85,6 +90,14 @@ const addressRequiredCards = computed<CsAddressRequiredPayload[]>(() => {
     .filter(card => card.card_type === 'address_required')
     .map(card => (card.payload || {}) as CsAddressRequiredPayload)
     .filter(item => Boolean(item && (item.redirect_url || item.message)));
+});
+
+const loginRequiredCards = computed<CsLoginRequiredPayload[]>(() => {
+  if (!props.cards?.length) return [];
+  return props.cards
+    .filter(card => card.card_type === 'login_required')
+    .map(card => (card.payload || {}) as CsLoginRequiredPayload)
+    .filter(item => Boolean(item && (item.message || item.title)));
 });
 
 const ticketCreatedCards = computed<CsTicketCreatedPayload[]>(() => {
@@ -286,7 +299,7 @@ const onCancelOrder = () => {
                 @click="emit('quick-buy', item)"
               >
                 <el-icon><ShoppingBag /></el-icon>
-                <span>{{ item.stock <= 0 ? '暂时缺货' : '帮我买这件' }}</span>
+                <span>{{ item.stock <= 0 ? '暂时缺货' : isGuest ? '登录后下单' : '帮我买这件' }}</span>
               </button>
             </div>
           </div>
@@ -432,6 +445,31 @@ const onCancelOrder = () => {
       >
         <el-icon><Location /></el-icon>
         <span>{{ addrCard.button_text || '前往个人中心添加地址' }}</span>
+      </button>
+    </section>
+
+    <!-- 访客登录引导卡 -->
+    <section
+      v-for="(loginCard, idx) in loginRequiredCards"
+      :key="`login-req-${idx}`"
+      class="cs-card cs-address-required-card"
+    >
+      <div class="cs-card-head">
+        <span class="cs-card-title">
+          <el-icon><User /></el-icon>
+          <span>{{ loginCard.title || '登录后解锁完整服务' }}</span>
+        </span>
+      </div>
+      <p class="cs-address-required-msg">
+        {{ loginCard.message || '当前为访客模式，登录商城账号后即可使用客服代下单、查询订单与提交人工工单服务。' }}
+      </p>
+      <button
+        type="button"
+        class="cs-btn cs-btn-accent cs-btn-block"
+        @click="emit('go-login', loginCard.redirect_url || '/login')"
+      >
+        <el-icon><User /></el-icon>
+        <span>{{ loginCard.button_text || '立即登录' }}</span>
       </button>
     </section>
 

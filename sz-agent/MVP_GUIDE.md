@@ -179,3 +179,17 @@ sequenceDiagram
 > git show master:sz-agent/app/agent/subgraphs/recommend_order.py
 > git show master:sz-agent/app/agent/tools/shopping_tools.py
 > ```
+
+---
+
+## 6. 访客模式与 Redis TTL 会话存储
+
+商城未登录访客（无 `Authorization` 请求头）也可直接打开 `sz-pc` 右下角客服抽屉使用智能导购与咨询服务：
+
+- **身份与网关透传**：
+  - 前端在 `localStorage` 中生成并缓存 `kc_cs_guest_id`，未登录请求 `/client/cs/sessions/**` 时携带 `X-Guest-Id`。
+  - Java `SaTokenConfig` 对 4 个会话路由放行至 `ClientCsController.resolveClientOrGuestIdentity()`：若请求携带 `Authorization` 则严检用户登录态，绝不降级；未携带则校验 `X-Guest-Id` 并覆盖下发内网头至 Python。`/client/cs/tickets/**` 与 `/client/cs/sessions/*/resume/stream` 始终强制登录。
+- **能力范围隔离**：
+  - 访客运行无状态图 `app.state.guest_agent`（`is_guest=True`）：支持寒暄秒回、普通闲聊、商品推荐/库存查询（`GUEST_SHOPPING_TOOLS`，物理剥离地址与下单工具）以及公开售后规则 RAG 问答；触发代下单或转人工工单时提示并引导登录。
+- **Redis TTL 存储**：
+  - 访客会话索引与消息历史均保存在 Redis（[`GuestChatStore`](app/modules/guest_chat/store.py)，默认 DB `1`，键前缀 `kada:cs:guest`，默认 TTL `GUEST_SESSION_TTL_SECONDS=86400` 秒，读写滑动续期），到期自动过期删除，零 PostgreSQL 写入。

@@ -2,7 +2,7 @@ export type CsSessionStatus = 'ACTIVE' | 'ARCHIVED' | string;
 
 export interface CsSession {
   id: string;
-  user_id: number;
+  user_id: number | null;
   title: string | null;
   status: CsSessionStatus;
   has_pending_interrupt: boolean;
@@ -10,6 +10,8 @@ export interface CsSession {
   last_message_at: string | null;
   created_at: string;
   updated_at: string;
+  is_guest?: boolean;
+  ttl_seconds?: number | null;
 }
 
 export interface CsSessionListResponse {
@@ -109,6 +111,13 @@ export interface CsAddressRequiredPayload {
   button_text?: string;
 }
 
+export interface CsLoginRequiredPayload {
+  redirect_url?: string;
+  title?: string;
+  message?: string;
+  button_text?: string;
+}
+
 export interface CsTicketCreatedPayload {
   id: string | null;
   ticket_no: string;
@@ -145,6 +154,10 @@ export type CsCard =
   | {
       card_type: 'address_required';
       payload: CsAddressRequiredPayload;
+    }
+  | {
+      card_type: 'login_required';
+      payload: CsLoginRequiredPayload;
     }
   | {
       card_type: 'order_created';

@@ -14,6 +14,7 @@ from langgraph.types import interrupt
 
 from app.agents.schemas import CustomerAgentState
 from app.agents.shopping_tools import (
+    GUEST_SHOPPING_TOOLS,
     SHOPPING_TOOLS,
     _extract_user_id,
     format_decimal,
@@ -42,6 +43,17 @@ SHOPPING_ADVISOR_SYSTEM_PROMPT = """
 4. 严禁在用户点击确认卡片前声称“已下单成功”；调用 `prepare_order_draft` 成功后，仅代表生成待确认草稿，用户点击「确认创建订单」也只会创建**待支付订单（不会扣款或直接支付）**。严禁输出“点击确认下单完成支付”等误导说法，应明确提示用户在下方卡片核对商品规格、金额与收货地址并确认创建待支付订单，创建后再跳转收银台完成支付。
 5. 若工具返回 `no_address` 或 `has_address=False`（用户暂无收货地址），须如实提示用户当前尚未设置收货地址，并告知页面将自动引导跳转至「个人中心 - 收货地址」新增地址，添加完成后返回客服即可继续下单。
 6. 严禁由智能客服代为确认支付或操作扣款：你没有任何支付确认工具，也无权代用户确认付款。若用户要求“帮我支付”“直接确认付款”或“从余额扣款”，必须明确拒绝说明无法代为支付，并引导用户前往商城订单支付页面亲自完成付款。
+""".strip()
+
+GUEST_SHOPPING_ADVISOR_SYSTEM_PROMPT = """
+你是咔嗒造物（KlackCraft）客制化外设商城的智能导购顾问，当前正在服务未登录商城的访客用户。
+请使用专业、准确、热情且简洁的语言帮助访客挑选机械键盘、客制化套件、轴体、键帽与桌搭配件，并核对实时库存与规格价格。
+
+重要规则：
+1. 推荐商品或查询规格库存时，必须调用工具（`list_hot_and_popular_products`、`search_products`、`get_product_detail_and_skus`），严禁编造商品名称、价格、库存或轴体参数；调用工具前不要输出“我先帮您查询一下……”之类的过渡语。
+2. 推荐使用 Markdown 分点或简洁对比表格展示商品核心卖点、价格与库存，严禁输出内部数据库字段名、表名或英文状态码。
+3. 访客限制（重要）：当前用户为未登录访客，暂不支持智能客服代下单或读取个人收货地址。当访客明确表达“帮我买”“下单这款”“直接购买”等购买意愿时，请礼貌说明访客模式下无法代下单，引导用户点击页面上的「登录」按钮登录商城账号后再由客服代下单，或点击商品卡片上的「查看详情」前往商品页面了解详情；严禁声称已生成下单草稿、已创建订单或即将扣款。
+4. 严禁由智能客服代为确认支付或操作扣款：若访客询问代支付，同样明确说明无法代为支付。
 """.strip()
 
 
@@ -217,7 +229,7 @@ def _route_after_confirm(state: CustomerAgentState) -> str:
     return "cancel"
 
 
-async def init_recommend_order_agent() -> CompiledStateGraph:
+async def init_recommend_order_agent(*, guest_mode: bool = False) -> CompiledStateGraph:
     """构建并编译「商品推荐与人工确认下单」子图（集成 create_agent + LangGraph interrupt）。"""
     model = init_chat_model(
         model=settings.llm.chat_model,
@@ -231,13 +243,20 @@ async def init_recommend_order_agent() -> CompiledStateGraph:
         tools=SHOPPING_TOOLS,
         system_prompt=SHOPPING_ADVISOR_SYSTEM_PROMPT,
     )
+    guest_shopping_agent = create_agent(
+        model=model,
+        tools=GUEST_SHOPPING_TOOLS,
+        system_prompt=GUEST_SHOPPING_ADVISOR_SYSTEM_PROMPT,
+    )
 
     async def shopping_advisor(
         state: CustomerAgentState,
         config: RunnableConfig,
     ) -> dict[str, Any]:
         prior_count = len(state["messages"])
-        result = await shopping_agent.ainvoke(
+        is_guest = guest_mode or bool(state.get("is_guest")) or _extract_user_id(config) is None
+        active_agent = guest_shopping_agent if is_guest else shopping_agent
+        result = await active_agent.ainvoke(
             {"messages": state["messages"]},
             config=config,
         )
@@ -245,7 +264,7 @@ async def init_recommend_order_agent() -> CompiledStateGraph:
         pending_draft, cards = _extract_shopping_outputs(new_messages)
         return {
             "messages": new_messages,
-            "pending_order_draft": pending_draft,
+            "pending_order_draft": None if is_guest else pending_draft,
             "turn_cards": cards,
         }
 

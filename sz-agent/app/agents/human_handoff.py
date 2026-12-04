@@ -129,7 +129,8 @@ def _build_deterministic_ticket_fields(
 class HumanHandoffWorkflow:
     """转人工客服工单创建与衔接工作流。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, guest_mode: bool = False) -> None:
+        self._guest_mode = guest_mode
         self._extract_model = None
 
     @property
@@ -197,6 +198,27 @@ class HumanHandoffWorkflow:
         state: CustomerAgentState,
         config: RunnableConfig,
     ) -> dict[str, Any]:
+        if self._guest_mode or bool(state.get("is_guest")):
+            return {
+                "force_ticket": False,
+                "turn_cards": [
+                    {
+                        "card_type": "login_required",
+                        "payload": {
+                            "redirect_url": "/login",
+                            "title": "登录后解锁人工工单与代下单",
+                            "message": "当前为访客模式，登录商城账号后即可提交人工工单、使用客服代下单及查询个人订单。",
+                            "button_text": "立即登录",
+                        },
+                    }
+                ],
+                "messages": [
+                    AIMessage(
+                        content="当前为访客模式，人工工单需要绑定您的商城账号以便跟踪售后进度。请先登录商城账号后再提交人工工单～"
+                    )
+                ],
+            }
+
         user_id = _extract_user_id(config) or to_optional_int(state.get("user_id"))
         if user_id is None or user_id <= 0:
             return {
@@ -276,9 +298,9 @@ class HumanHandoffWorkflow:
         }
 
 
-def init_human_handoff_agent():
+def init_human_handoff_agent(*, guest_mode: bool = False):
     """构建转人工客服工单节点。"""
-    workflow = HumanHandoffWorkflow()
+    workflow = HumanHandoffWorkflow(guest_mode=guest_mode)
 
     async def human_handoff_node(
         state: CustomerAgentState,
