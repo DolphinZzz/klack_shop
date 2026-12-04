@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { ElMessage, type UploadProps, type UploadRequestOptions } from 'element-plus';
 import {
   ArrowDown,
   ArrowUp,
@@ -7,11 +8,14 @@ import {
   Document,
   Goods,
   Location,
+  Picture,
+  Plus,
   ShoppingBag,
   Tickets,
   User,
   Wallet
 } from '@element-plus/icons-vue';
+import { uploadCustomizationImageApi } from '@/api/modules/order';
 import type {
   CsAddressRequiredPayload,
   CsCard,
@@ -25,6 +29,11 @@ import type {
   CsProductCardItem,
   CsTicketCreatedPayload
 } from '@/api/types/cs';
+import {
+  CUSTOMIZATION_ACCEPT,
+  CUSTOMIZATION_MAX_REMARK_LENGTH,
+  validateCustomizationImageFile
+} from '@/utils/customization';
 
 const props = withDefaults(
   defineProps<{
@@ -48,7 +57,14 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'view-product', productId: CsEntityId): void;
   (e: 'quick-buy', product: CsProductCardItem): void;
-  (e: 'confirm-order', payload: { addressId: CsEntityId }): void;
+  (
+    e: 'confirm-order',
+    payload: {
+      addressId: CsEntityId;
+      customImageUrl?: string | null;
+      customRemark?: string | null;
+    }
+  ): void;
   (e: 'cancel-order'): void;
   (e: 'go-payment', orderNo: string): void;
   (e: 'open-tickets', ticketId?: string | null): void;
@@ -58,6 +74,17 @@ const emit = defineEmits<{
 
 const citationsExpanded = ref(false);
 const selectedAddressId = ref<string | null>(null);
+const customImageUrl = ref('');
+const customRemark = ref('');
+const uploadingCustomImage = ref(false);
+let customUploadSeq = 0;
+
+const isValidCustomImageUrl = (value?: string | null): boolean => {
+  const trimmed = (value || '').trim();
+  if (!trimmed || trimmed.length > 512) return false;
+  if (/^https?:\/\/\S+/.test(trimmed)) return true;
+  return trimmed.startsWith('/') && !trimmed.startsWith('//');
+};
 
 const normalizeId = (id: CsEntityId | null | undefined): string | null => {
   if (id === null || id === undefined) return null;
@@ -127,10 +154,16 @@ const orderDraft = computed<CsOrderDraft | null>(() => {
 watch(
   orderDraft,
   draft => {
+    customUploadSeq += 1;
+    uploadingCustomImage.value = false;
     if (!draft) {
       selectedAddressId.value = null;
+      customImageUrl.value = '';
+      customRemark.value = '';
       return;
     }
+    customImageUrl.value = (draft.custom_image_url || '').trim();
+    customRemark.value = (draft.custom_remark || '').slice(0, CUSTOMIZATION_MAX_REMARK_LENGTH);
     const available = Array.isArray(draft.available_addresses) ? draft.available_addresses : [];
     const draftAddrId = normalizeId(draft.address_id);
     if (draftAddrId && available.some(a => normalizeId(a.id) === draftAddrId)) {
@@ -147,6 +180,46 @@ watch(
   },
   { immediate: true }
 );
+
+const hasValidCustomImage = computed(() => {
+  if (orderDraft.value?.is_customizable !== true) return true;
+  return isValidCustomImageUrl(customImageUrl.value);
+});
+
+const beforeCustomUpload: UploadProps['beforeUpload'] = rawFile => {
+  const errorMessage = validateCustomizationImageFile(rawFile);
+  if (errorMessage) {
+    ElMessage.warning(errorMessage);
+    return false;
+  }
+  return true;
+};
+
+const handleCustomImageUpload = async (options: UploadRequestOptions) => {
+  const seq = ++customUploadSeq;
+  uploadingCustomImage.value = true;
+  try {
+    const res = await uploadCustomizationImageApi(options.file as File);
+    if (seq !== customUploadSeq) return;
+    const url = (res.data?.url || '').trim();
+    if (!url) {
+      ElMessage.error('图片上传失败，未获取到文件地址');
+      options.onError(new Error('missing upload url') as Parameters<UploadRequestOptions['onError']>[0]);
+      return;
+    }
+    customImageUrl.value = url;
+    ElMessage.success('定制图案上传成功');
+    options.onSuccess(res.data);
+  } catch (error) {
+    if (seq === customUploadSeq) {
+      options.onError(error as Parameters<UploadRequestOptions['onError']>[0]);
+    }
+  } finally {
+    if (seq === customUploadSeq) {
+      uploadingCustomImage.value = false;
+    }
+  }
+};
 
 const selectedAddress = computed(() => {
   const draft = orderDraft.value;
@@ -236,7 +309,26 @@ const formatRemainingHint = (seconds?: number) => {
 };
 
 const onConfirmOrder = () => {
-  if (props.resumingInterrupt || props.interruptStatus !== 'pending' || !selectedAddressId.value) {
+  if (
+    props.resumingInterrupt ||
+    uploadingCustomImage.value ||
+    props.interruptStatus !== 'pending' ||
+    !selectedAddressId.value
+  ) {
+    return;
+  }
+  if (orderDraft.value?.is_customizable === true) {
+    const trimmedUrl = customImageUrl.value.trim();
+    if (!isValidCustomImageUrl(trimmedUrl)) {
+      ElMessage.warning('请先上传有效的定制键帽图案后再确认下单');
+      return;
+    }
+    const trimmedRemark = customRemark.value.trim().slice(0, CUSTOMIZATION_MAX_REMARK_LENGTH);
+    emit('confirm-order', {
+      addressId: selectedAddressId.value,
+      customImageUrl: trimmedUrl,
+      customRemark: trimmedRemark
+    });
     return;
   }
   emit('confirm-order', { addressId: selectedAddressId.value });
@@ -274,7 +366,10 @@ const onCancelOrder = () => {
           <div v-else class="cs-product-thumb cs-thumb-empty">KC</div>
 
           <div class="cs-product-body">
-            <div class="cs-product-name" :title="item.product_name">{{ item.product_name }}</div>
+            <div class="cs-product-name-row">
+              <div class="cs-product-name" :title="item.product_name">{{ item.product_name }}</div>
+              <span v-if="item.has_customizable_sku === 1" class="cs-custom-badge">支持客制化</span>
+            </div>
             <div v-if="item.product_info" class="cs-product-sub" :title="item.product_info">
               {{ item.product_info }}
             </div>
@@ -394,6 +489,85 @@ const onCancelOrder = () => {
         </div>
       </div>
 
+      <div v-if="orderDraft.is_customizable === true" class="cs-custom-block">
+        <div class="cs-custom-label-row">
+          <span class="cs-custom-label">
+            <el-icon><Picture /></el-icon>
+            <span>键帽定制图案</span>
+          </span>
+          <el-tag
+            :type="hasValidCustomImage ? 'success' : 'danger'"
+            size="small"
+            effect="light"
+            round
+          >
+            {{ hasValidCustomImage ? '已上传图案' : '必传图案' }}
+          </el-tag>
+        </div>
+
+        <div v-if="customImageUrl" class="cs-custom-preview-row">
+          <el-image
+            class="cs-custom-preview-img"
+            :src="customImageUrl"
+            :preview-src-list="[customImageUrl]"
+            fit="cover"
+            preview-teleported
+          />
+          <div class="cs-custom-preview-meta">
+            <div class="cs-custom-limit kc-mono">JPG / JPEG / PNG / WEBP · ≤ 10MB</div>
+            <el-upload
+              v-if="interruptStatus === 'pending'"
+              action="#"
+              :show-file-list="false"
+              :disabled="resumingInterrupt || uploadingCustomImage"
+              :accept="CUSTOMIZATION_ACCEPT"
+              :before-upload="beforeCustomUpload"
+              :http-request="handleCustomImageUpload"
+            >
+              <el-button size="small" :loading="uploadingCustomImage">
+                {{ uploadingCustomImage ? '上传中...' : '更换图片' }}
+              </el-button>
+            </el-upload>
+          </div>
+        </div>
+
+        <template v-else>
+          <template v-if="interruptStatus === 'pending'">
+            <div class="cs-custom-required-tip">请先上传定制键帽图案后再确认创建订单</div>
+            <el-upload
+              class="cs-custom-uploader"
+              action="#"
+              :show-file-list="false"
+              :disabled="resumingInterrupt || uploadingCustomImage"
+              :accept="CUSTOMIZATION_ACCEPT"
+              :before-upload="beforeCustomUpload"
+              :http-request="handleCustomImageUpload"
+            >
+              <div class="cs-custom-upload-box">
+                <el-icon class="cs-custom-upload-icon"><Plus /></el-icon>
+                <span>{{ uploadingCustomImage ? '图案上传中...' : '点击上传定制图案' }}</span>
+                <small>支持 jpg / jpeg / png / webp · ≤ 10MB</small>
+              </div>
+            </el-upload>
+          </template>
+          <div v-else class="cs-custom-empty-muted">未上传定制图案</div>
+        </template>
+
+        <div class="cs-custom-remark-wrap">
+          <div class="cs-custom-remark-label">定制备注（选填）</div>
+          <el-input
+            v-model="customRemark"
+            type="textarea"
+            :rows="2"
+            :maxlength="CUSTOMIZATION_MAX_REMARK_LENGTH"
+            show-word-limit
+            resize="none"
+            :disabled="interruptStatus !== 'pending' || resumingInterrupt"
+            placeholder="选填：如键位排版、印刷位置或色差偏好说明（最多 500 字）"
+          />
+        </div>
+      </div>
+
       <div class="cs-draft-total-row">
         <span>应付总额</span>
         <strong class="cs-total-price kc-mono">¥{{ orderDraft.total_pay_price }}</strong>
@@ -414,7 +588,12 @@ const onCancelOrder = () => {
         <button
           type="button"
           class="cs-btn cs-btn-accent cs-btn-solid"
-          :disabled="resumingInterrupt || !selectedAddressId"
+          :disabled="
+            resumingInterrupt ||
+            uploadingCustomImage ||
+            !selectedAddressId ||
+            (orderDraft.is_customizable === true && !hasValidCustomImage)
+          "
           @click="onConfirmOrder"
         >
           <el-icon v-if="!resumingInterrupt"><Check /></el-icon>
@@ -495,6 +674,25 @@ const onCancelOrder = () => {
         </div>
         <div v-if="order.receiver_address || order.receiver_name" class="cs-created-address">
           收货信息：{{ [order.receiver_name, order.receiver_phone, order.receiver_address].filter(Boolean).join(' ') }}
+        </div>
+        <div
+          v-if="order.is_customizable || order.custom_image_url"
+          class="cs-created-custom-row"
+        >
+          <el-image
+            v-if="order.custom_image_url"
+            class="cs-created-custom-thumb"
+            :src="order.custom_image_url"
+            :preview-src-list="[order.custom_image_url]"
+            fit="cover"
+            preview-teleported
+          />
+          <div class="cs-created-custom-meta">
+            <span class="cs-custom-badge">客制化定制单</span>
+            <div v-if="order.custom_remark" class="cs-created-custom-remark">
+              备注：{{ order.custom_remark }}
+            </div>
+          </div>
         </div>
         <div class="cs-created-meta">
           <span class="cs-pay-amount kc-mono">应付 ¥{{ order.pay_price }}</span>
@@ -1106,5 +1304,180 @@ const onCancelOrder = () => {
 .cs-citation-excerpt {
   margin: 3px 0 0;
   color: var(--kc-text-secondary);
+}
+
+.cs-product-name-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.cs-product-name-row .cs-product-name {
+  flex: 1;
+}
+
+.cs-custom-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--kc-accent-soft);
+  color: var(--kc-accent);
+  border: 1px solid var(--kc-accent-border);
+  line-height: 1.4;
+}
+
+.cs-custom-block {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--kc-surface-muted);
+  border: 1px solid var(--kc-border);
+}
+
+.cs-custom-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.cs-custom-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--kc-text);
+}
+
+.cs-custom-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cs-custom-preview-img {
+  width: 68px;
+  height: 68px;
+  border-radius: 8px;
+  border: 1px solid var(--kc-border-strong);
+  background: var(--kc-surface);
+  flex-shrink: 0;
+  cursor: zoom-in;
+}
+
+.cs-custom-preview-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cs-custom-limit {
+  font-size: 10px;
+  color: var(--kc-text-muted);
+}
+
+.cs-custom-required-tip {
+  font-size: 11px;
+  color: #dc2626;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.cs-custom-uploader {
+  width: 100%;
+
+  :deep(.el-upload) {
+    width: 100%;
+  }
+}
+
+.cs-custom-upload-box {
+  width: 100%;
+  padding: 12px 10px;
+  border-radius: 8px;
+  border: 1px dashed rgba(220, 38, 38, 0.45);
+  background: rgba(255, 255, 255, 0.75);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: var(--kc-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.cs-custom-upload-box:hover {
+  border-color: var(--kc-accent);
+  background: var(--kc-surface);
+}
+
+.cs-custom-upload-box small {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--kc-text-muted);
+}
+
+.cs-custom-upload-icon {
+  font-size: 18px;
+  color: var(--kc-accent);
+}
+
+.cs-custom-empty-muted {
+  font-size: 11px;
+  color: var(--kc-text-muted);
+}
+
+.cs-custom-remark-wrap {
+  margin-top: 8px;
+}
+
+.cs-custom-remark-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--kc-text-secondary);
+  margin-bottom: 4px;
+}
+
+.cs-created-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--kc-surface-muted);
+  border: 1px solid var(--kc-border);
+}
+
+.cs-created-custom-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  border: 1px solid var(--kc-border-strong);
+  flex-shrink: 0;
+  cursor: zoom-in;
+}
+
+.cs-created-custom-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.cs-created-custom-remark {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--kc-text-secondary);
+  word-break: break-word;
 }
 </style>

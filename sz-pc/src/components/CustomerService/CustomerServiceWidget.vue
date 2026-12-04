@@ -7,6 +7,7 @@ import {
   Close,
   Delete,
   Headset,
+  Picture,
   Plus,
   Promotion,
   Service,
@@ -21,6 +22,7 @@ import {
   streamCsChat,
   streamCsResume
 } from '@/api/modules/cs';
+import { uploadCustomizationImageApi } from '@/api/modules/order';
 import type {
   CsAddressRequiredPayload,
   CsCard,
@@ -33,6 +35,7 @@ import type {
   CsStreamHandlers
 } from '@/api/types/cs';
 import { useAuthStore } from '@/stores/modules/auth';
+import { CUSTOMIZATION_ACCEPT, validateCustomizationImageFile } from '@/utils/customization';
 import { renderChatMarkdown } from '@/utils/markdown';
 import ChatMessageCards from './ChatMessageCards.vue';
 import MyTicketPanel from './MyTicketPanel.vue';
@@ -52,15 +55,21 @@ const loadingSessions = ref(false);
 const loadingMessages = ref(false);
 const creatingSession = ref(false);
 const deletingSessionId = ref<string | null>(null);
+const MAX_PENDING_IMAGES = 3;
+
 const isStreaming = ref(false);
 const resumingInterrupt = ref(false);
 const draftInput = ref('');
+const pendingImages = ref<string[]>([]);
+const uploadingImage = ref(false);
+const imageFileInputRef = ref<HTMLInputElement | null>(null);
 const messagesContainerRef = ref<HTMLElement | null>(null);
 const ticketPanelRef = ref<InstanceType<typeof MyTicketPanel> | null>(null);
 
 let activeAbortController: AbortController | null = null;
 let autoRedirectTimer: number | null = null;
 let sessionMessagesReqSeq = 0;
+let imageUploadSeq = 0;
 
 const clearAutoRedirectTimer = () => {
   if (autoRedirectTimer !== null) {
@@ -74,12 +83,14 @@ const isHidden = computed(() => route.path === '/login');
 const quickPrompts = computed(() =>
   authStore.isLogin
     ? [
+        '我想定制键盘键帽图案',
         '推荐一款适合打游戏的机械键盘',
         '帮我查一下最近一笔订单状态',
         '键盘 7 天无理由退换货怎么算？',
         '申请转人工客服处理'
       ]
     : [
+        '我想定制键盘键帽图案',
         '推荐一款适合打游戏的机械键盘',
         '预算 500 左右有什么静音红轴键盘推荐？',
         '键盘 7 天无理由退换货怎么算？',
@@ -105,9 +116,19 @@ const abortActiveStream = () => {
   resumingInterrupt.value = false;
 };
 
+const clearPendingImages = () => {
+  imageUploadSeq += 1;
+  uploadingImage.value = false;
+  pendingImages.value = [];
+  if (imageFileInputRef.value) {
+    imageFileInputRef.value.value = '';
+  }
+};
+
 const resetWidgetState = () => {
   clearAutoRedirectTimer();
   abortActiveStream();
+  clearPendingImages();
   sessionMessagesReqSeq += 1;
   loadingSessions.value = false;
   loadingMessages.value = false;
@@ -133,6 +154,7 @@ const hydrateMessages = (rawMessages: CsMessage[], hasPendingInterrupt: boolean)
   }
   return rawMessages.map((msg, idx) => ({
     ...msg,
+    image_urls: Array.isArray(msg.image_urls) ? msg.image_urls : [],
     cards: Array.isArray(msg.cards) ? msg.cards : [],
     citations: Array.isArray(msg.citations) ? msg.citations : [],
     interruptStatus: msg.interrupt_payload
@@ -180,6 +202,7 @@ const refreshSessionsSilent = async () => {
 const createNewSession = async (): Promise<CsSession | null> => {
   if (creatingSession.value) return null;
   abortActiveStream();
+  clearPendingImages();
   sessionMessagesReqSeq += 1;
   loadingMessages.value = false;
   creatingSession.value = true;
@@ -239,6 +262,7 @@ const handleGoLogin = (redirectUrl?: string) => {
 const handleSwitchSession = async (sessionId: string) => {
   if (!sessionId || sessionId === currentSessionId.value) return;
   abortActiveStream();
+  clearPendingImages();
   currentSessionId.value = sessionId;
   await loadSessionMessages(sessionId);
 };
@@ -263,6 +287,7 @@ const handleDeleteSession = async (target: CsSession) => {
   const isDeletingCurrent = target.id === currentSessionId.value;
   if (isDeletingCurrent) {
     abortActiveStream();
+    clearPendingImages();
     sessionMessagesReqSeq += 1;
   }
 
@@ -462,10 +487,97 @@ const buildStreamHandlers = (
   };
 };
 
+const handlePickImageClick = () => {
+  if (isStreaming.value || resumingInterrupt.value || uploadingImage.value) return;
+  if (!authStore.isLogin) {
+    ElMessage.warning('请先登录商城账号后再上传定制图案图片');
+    handleGoLogin();
+    return;
+  }
+  if (pendingImages.value.length >= MAX_PENDING_IMAGES) {
+    ElMessage.warning(`单条消息最多附带 ${MAX_PENDING_IMAGES} 张定制图案图片`);
+    return;
+  }
+  imageFileInputRef.value?.click();
+};
+
+const handleImageFileChange = async (event: Event) => {
+  const input = event.target as HTMLInputElement | null;
+  const files = Array.from(input?.files || []);
+  if (input) {
+    input.value = '';
+  }
+  if (!files.length) return;
+  if (!authStore.isLogin) {
+    ElMessage.warning('请先登录商城账号后再上传定制图案图片');
+    handleGoLogin();
+    return;
+  }
+
+  const remaining = MAX_PENDING_IMAGES - pendingImages.value.length;
+  if (remaining <= 0) {
+    ElMessage.warning(`单条消息最多附带 ${MAX_PENDING_IMAGES} 张定制图案图片`);
+    return;
+  }
+
+  let selectedFiles = files;
+  if (files.length > remaining) {
+    ElMessage.warning(`单条消息最多附带 ${MAX_PENDING_IMAGES} 张图片，已自动选取前 ${remaining} 张`);
+    selectedFiles = files.slice(0, remaining);
+  }
+
+  const validFiles: File[] = [];
+  for (const file of selectedFiles) {
+    const errMsg = validateCustomizationImageFile(file);
+    if (errMsg) {
+      ElMessage.warning(errMsg);
+    } else {
+      validFiles.push(file);
+    }
+  }
+  if (!validFiles.length) return;
+
+  const seq = ++imageUploadSeq;
+  uploadingImage.value = true;
+  let uploadedCount = 0;
+  try {
+    for (const file of validFiles) {
+      if (seq !== imageUploadSeq || pendingImages.value.length >= MAX_PENDING_IMAGES) {
+        break;
+      }
+      const res = await uploadCustomizationImageApi(file);
+      if (seq !== imageUploadSeq) return;
+      const url = (res.data?.url || '').trim();
+      if (!url) {
+        ElMessage.error('图片上传失败，未获取到文件地址');
+        continue;
+      }
+      if (pendingImages.value.length < MAX_PENDING_IMAGES) {
+        pendingImages.value.push(url);
+        uploadedCount += 1;
+      }
+    }
+    if (seq === imageUploadSeq && uploadedCount > 0) {
+      ElMessage.success(uploadedCount > 1 ? `已上传 ${uploadedCount} 张定制图案` : '定制图案上传成功');
+    }
+  } catch {
+    // http.ts handles toast
+  } finally {
+    if (seq === imageUploadSeq) {
+      uploadingImage.value = false;
+    }
+  }
+};
+
+const removePendingImage = (index: number) => {
+  pendingImages.value.splice(index, 1);
+};
+
 const sendMessage = async (rawText?: string, forceTicket = false) => {
-  if (isStreaming.value || resumingInterrupt.value) return;
+  if (isStreaming.value || resumingInterrupt.value || uploadingImage.value) return;
   const text = (rawText ?? draftInput.value).trim();
-  if (!text) return;
+  const imageUrls = rawText === undefined ? [...pendingImages.value] : [];
+  if (!text && imageUrls.length === 0) return;
 
   let sessionId = currentSessionId.value;
   if (!sessionId) {
@@ -476,6 +588,7 @@ const sendMessage = async (rawText?: string, forceTicket = false) => {
 
   if (rawText === undefined) {
     draftInput.value = '';
+    pendingImages.value = [];
   }
 
   activeTab.value = 'chat';
@@ -486,6 +599,7 @@ const sendMessage = async (rawText?: string, forceTicket = false) => {
     session_id: sessionId,
     role: 'user',
     content: text,
+    ...(imageUrls.length > 0 ? { image_urls: imageUrls } : {}),
     created_at: new Date().toISOString()
   });
 
@@ -498,7 +612,11 @@ const sendMessage = async (rawText?: string, forceTicket = false) => {
 
   await streamCsChat(
     sessionId,
-    { message: text, force_ticket: forceTicket },
+    {
+      message: text,
+      ...(imageUrls.length > 0 ? { image_urls: imageUrls } : {}),
+      force_ticket: forceTicket
+    },
     buildStreamHandlers(assistantMsg, sessionId),
     controller.signal
   );
@@ -523,7 +641,14 @@ const syncExpiredInterrupt = (sourceMsg: CsMessage, sessionId: string, code?: st
   }
 };
 
-const handleConfirmOrder = async (sourceMsg: CsMessage, payload: { addressId: CsEntityId }) => {
+const handleConfirmOrder = async (
+  sourceMsg: CsMessage,
+  payload: {
+    addressId: CsEntityId;
+    customImageUrl?: string | null;
+    customRemark?: string | null;
+  }
+) => {
   if (resumingInterrupt.value || isStreaming.value || !currentSessionId.value) return;
   resumingInterrupt.value = true;
   const sessionId = currentSessionId.value;
@@ -538,7 +663,12 @@ const handleConfirmOrder = async (sourceMsg: CsMessage, payload: { addressId: Cs
   try {
     await streamCsResume(
       sessionId,
-      { action: 'confirm', address_id: payload.addressId },
+      {
+        action: 'confirm',
+        address_id: payload.addressId,
+        ...(payload.customImageUrl !== undefined ? { custom_image_url: payload.customImageUrl } : {}),
+        ...(payload.customRemark !== undefined ? { custom_remark: payload.customRemark } : {})
+      },
       buildStreamHandlers(assistantMsg, sessionId, {
         onTerminalSuccess: () => {
           sourceMsg.interruptStatus = 'confirmed';
@@ -812,6 +942,18 @@ onBeforeUnmount(() => {
               :class="msg.role === 'user' ? 'is-user' : 'is-assistant'"
             >
               <div class="kc-cs-bubble">
+                <div v-if="msg.image_urls && msg.image_urls.length > 0" class="kc-cs-msg-images">
+                  <el-image
+                    v-for="(imgUrl, imgIdx) in msg.image_urls"
+                    :key="`${msg.id}-img-${imgIdx}`"
+                    class="kc-cs-msg-img"
+                    :src="imgUrl"
+                    :preview-src-list="msg.image_urls"
+                    :initial-index="imgIdx"
+                    fit="cover"
+                    preview-teleported
+                  />
+                </div>
                 <template v-if="msg.content">
                   <div v-if="msg.role === 'user'" class="kc-cs-msg-text">{{ msg.content }}</div>
                   <div
@@ -852,6 +994,39 @@ onBeforeUnmount(() => {
 
           <!-- 底部输入区 -->
           <footer class="kc-cs-composer">
+            <input
+              ref="imageFileInputRef"
+              type="file"
+              :accept="CUSTOMIZATION_ACCEPT"
+              multiple
+              hidden
+              @change="handleImageFileChange"
+            />
+            <div v-if="pendingImages.length > 0 || uploadingImage" class="kc-cs-pending-strip">
+              <div
+                v-for="(imgUrl, imgIdx) in pendingImages"
+                :key="`${imgUrl}-${imgIdx}`"
+                class="kc-cs-pending-item"
+              >
+                <el-image
+                  class="kc-cs-pending-thumb"
+                  :src="imgUrl"
+                  :preview-src-list="pendingImages"
+                  :initial-index="imgIdx"
+                  fit="cover"
+                  preview-teleported
+                />
+                <button
+                  type="button"
+                  class="kc-cs-pending-remove"
+                  aria-label="移除该图片"
+                  @click="removePendingImage(imgIdx)"
+                >
+                  <el-icon><Close /></el-icon>
+                </button>
+              </div>
+              <span v-if="uploadingImage" class="kc-cs-pending-uploading">图案上传中...</span>
+            </div>
             <el-input
               v-model="draftInput"
               type="textarea"
@@ -859,19 +1034,44 @@ onBeforeUnmount(() => {
               :maxlength="2000"
               resize="none"
               :disabled="isStreaming || resumingInterrupt"
-              placeholder="输入想咨询的型号、订单号或售后问题，Enter 发送..."
+              placeholder="输入想咨询的型号、订单号或上传键帽定制图案，Enter 发送..."
               @keydown="handleInputKeydown"
             />
             <div class="kc-cs-composer-actions">
-              <button
-                type="button"
-                class="kc-cs-handoff-btn"
-                :disabled="isStreaming || resumingInterrupt"
-                @click="handleHandoffClick"
-              >
-                <el-icon><Service /></el-icon>
-                <span>转人工工单</span>
-              </button>
+              <div class="kc-cs-composer-left">
+                <button
+                  type="button"
+                  class="kc-cs-tool-btn"
+                  title="上传键帽定制图案（jpg/jpeg/png/webp，≤ 10MB，最多 3 张）"
+                  :disabled="
+                    isStreaming ||
+                    resumingInterrupt ||
+                    uploadingImage ||
+                    pendingImages.length >= MAX_PENDING_IMAGES
+                  "
+                  @click="handlePickImageClick"
+                >
+                  <el-icon><Picture /></el-icon>
+                  <span>
+                    {{
+                      uploadingImage
+                        ? '上传中...'
+                        : pendingImages.length > 0
+                          ? `传图案 (${pendingImages.length}/${MAX_PENDING_IMAGES})`
+                          : '传图案'
+                    }}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="kc-cs-handoff-btn"
+                  :disabled="isStreaming || resumingInterrupt"
+                  @click="handleHandoffClick"
+                >
+                  <el-icon><Service /></el-icon>
+                  <span>转人工工单</span>
+                </button>
+              </div>
 
               <div class="kc-cs-send-group">
                 <el-button
@@ -889,7 +1089,7 @@ onBeforeUnmount(() => {
                   size="small"
                   round
                   type="primary"
-                  :disabled="!draftInput.trim() || resumingInterrupt"
+                  :disabled="(!draftInput.trim() && pendingImages.length === 0) || resumingInterrupt || uploadingImage"
                   @click="sendMessage()"
                 >
                   <el-icon><Promotion /></el-icon>
@@ -1262,6 +1462,27 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
 }
 
+.kc-cs-msg-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.kc-cs-msg-images + .kc-cs-msg-text,
+.kc-cs-msg-images + .kc-cs-markdown {
+  margin-top: 8px;
+}
+
+.kc-cs-msg-img {
+  width: 72px;
+  height: 72px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: var(--kc-surface-muted);
+  cursor: zoom-in;
+  flex-shrink: 0;
+}
+
 .kc-cs-markdown {
   font-size: 13px;
   line-height: 1.65;
@@ -1445,13 +1666,76 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
+.kc-cs-pending-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.kc-cs-pending-item {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  border-radius: 8px;
+}
+
+.kc-cs-pending-thumb {
+  width: 52px;
+  height: 52px;
+  border-radius: 8px;
+  border: 1px solid var(--kc-border-strong);
+  background: var(--kc-surface-muted);
+  cursor: zoom-in;
+  display: block;
+}
+
+.kc-cs-pending-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--kc-carbon);
+  color: #ffffff;
+  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+
+.kc-cs-pending-remove:hover {
+  background: #ef4444;
+}
+
+.kc-cs-pending-uploading {
+  font-size: 11px;
+  color: var(--kc-accent);
+  font-weight: 600;
+}
+
 .kc-cs-composer-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-top: 8px;
 }
 
+.kc-cs-composer-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kc-cs-tool-btn,
 .kc-cs-handoff-btn {
   display: inline-flex;
   align-items: center;
@@ -1466,12 +1750,14 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
+.kc-cs-tool-btn:hover:not(:disabled),
 .kc-cs-handoff-btn:hover:not(:disabled) {
   color: var(--kc-accent);
   border-color: var(--kc-accent-border);
   background: var(--kc-accent-soft);
 }
 
+.kc-cs-tool-btn:disabled,
 .kc-cs-handoff-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;

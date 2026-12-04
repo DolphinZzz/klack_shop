@@ -42,6 +42,7 @@ export interface CsProductCardItem {
   is_postage?: number;
   postage?: string;
   unit_name?: string;
+  has_customizable_sku?: number;
 }
 
 export interface CsProductListCardPayload {
@@ -77,6 +78,9 @@ export interface CsOrderDraft {
   receiver_phone: string | null;
   receiver_address: string | null;
   available_addresses: CsAddressOption[];
+  is_customizable?: boolean;
+  custom_image_url?: string | null;
+  custom_remark?: string | null;
 }
 
 export interface CsInterruptEnvelope {
@@ -101,6 +105,9 @@ export interface CsOrderCreatedPayload {
   receiver_address?: string;
   paid?: number;
   status?: number;
+  is_customizable?: boolean;
+  custom_image_url?: string | null;
+  custom_remark?: string | null;
 }
 
 export interface CsAddressRequiredPayload {
@@ -183,6 +190,7 @@ export interface CsMessage {
   session_id: string;
   role: 'user' | 'assistant' | string;
   content: string;
+  image_urls?: string[];
   intent?: string | null;
   cards?: CsCard[] | null;
   citations?: CsCitation[] | null;
@@ -200,12 +208,15 @@ export interface CsSessionMessagesResponse {
 
 export interface CsChatStreamRequest {
   message: string;
+  image_urls?: string[];
   force_ticket?: boolean;
 }
 
 export interface CsResumeStreamRequest {
   action: 'confirm' | 'cancel';
   address_id?: CsEntityId;
+  custom_image_url?: string | null;
+  custom_remark?: string | null;
   reason?: string;
 }
 

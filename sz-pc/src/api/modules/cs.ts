@@ -378,9 +378,14 @@ export const streamCsChat = (
   handlers: CsStreamHandlers,
   signal?: AbortSignal
 ) => {
+  const body: CsChatStreamRequest = {
+    message: payload.message,
+    ...(payload.image_urls?.length ? { image_urls: payload.image_urls } : {}),
+    ...(payload.force_ticket !== undefined ? { force_ticket: payload.force_ticket } : {})
+  };
   return streamCsSse(
     `/client/cs/sessions/${encodeURIComponent(sessionId)}/chat/stream`,
-    payload,
+    body,
     handlers,
     signal,
     true
@@ -393,9 +398,16 @@ export const streamCsResume = (
   handlers: CsStreamHandlers,
   signal?: AbortSignal
 ) => {
+  const body: CsResumeStreamRequest = {
+    action: payload.action,
+    ...(payload.address_id !== undefined ? { address_id: payload.address_id } : {}),
+    ...(payload.custom_image_url !== undefined ? { custom_image_url: payload.custom_image_url } : {}),
+    ...(payload.custom_remark !== undefined ? { custom_remark: payload.custom_remark } : {}),
+    ...(payload.reason !== undefined ? { reason: payload.reason } : {})
+  };
   return streamCsSse(
     `/client/cs/sessions/${encodeURIComponent(sessionId)}/resume/stream`,
-    payload,
+    body,
     handlers,
     signal,
     false
