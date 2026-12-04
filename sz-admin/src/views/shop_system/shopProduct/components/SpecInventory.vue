@@ -149,6 +149,12 @@
           </template>
         </el-table-column>
 
+        <el-table-column label="支持客制化" min-width="110">
+          <template #default="{ row }">
+            <el-switch v-model="row.isCustomizable" />
+          </template>
+        </el-table-column>
+
         <el-table-column label="操作" min-width="90" fixed="right">
           <template #default="{ $index }">
             <el-button link type="danger" @click="removeSkuRow($index)">删除</el-button>
@@ -161,7 +167,7 @@
 
     <!-- 批量填充 -->
     <el-dialog v-model="batchFillDialog" title="批量修改" width="520px">
-      <el-form label-width="90px">
+      <el-form label-width="100px">
         <el-form-item label="售价">
           <el-input-number v-model="batch.price" :min="0" :precision="2" />
         </el-form-item>
@@ -182,6 +188,12 @@
         </el-form-item>
         <el-form-item label="体积">
           <el-input-number v-model="batch.volume" :min="0" :precision="3" />
+        </el-form-item>
+        <el-form-item label="支持客制化">
+          <el-select v-model="batch.isCustomizable" clearable placeholder="不修改" style="width: 180px">
+            <el-option label="支持" :value="true" />
+            <el-option label="不支持" :value="false" />
+          </el-select>
         </el-form-item>
       </el-form>
 
@@ -214,6 +226,7 @@ type AttrValueRow = {
   weight?: number;
   volume?: number;
   isShow?: boolean;
+  isCustomizable?: boolean;
   sku?: string;
   isDefault?: boolean;
   attrValue?: string;
@@ -370,7 +383,10 @@ function rebuildSku() {
 
     const attrValueShow = buildAttrValueShow(attrNames, arr);
     const row: AttrValueRow = existed
-      ? { ...existed }
+      ? {
+          ...existed,
+          isCustomizable: Boolean(existed.isCustomizable)
+        }
       : {
           attr_arr: arr,
           image: '',
@@ -384,6 +400,7 @@ function rebuildSku() {
           volume: 0,
           isShow: true,
           isDefault: false,
+          isCustomizable: false,
           sku: '',
           vip_price: 0,
 
@@ -451,7 +468,8 @@ const batch = reactive({
   otPrice: undefined as number | undefined,
   stock: undefined as number | undefined,
   weight: undefined as number | undefined,
-  volume: undefined as number | undefined
+  volume: undefined as number | undefined,
+  isCustomizable: undefined as boolean | undefined
 });
 
 function applyBatch() {
@@ -463,7 +481,8 @@ function applyBatch() {
     otPrice: batch.otPrice ?? x.otPrice,
     stock: batch.stock ?? x.stock,
     weight: batch.weight ?? x.weight,
-    volume: batch.volume ?? x.volume
+    volume: batch.volume ?? x.volume,
+    isCustomizable: typeof batch.isCustomizable === 'boolean' ? batch.isCustomizable : Boolean(x.isCustomizable)
   }));
 
   emit('update:attrValueList', next);

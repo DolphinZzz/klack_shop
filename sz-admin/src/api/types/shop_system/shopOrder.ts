@@ -1,4 +1,5 @@
 ﻿import type { IPageQuery } from '@/api/types';
+import type { ShopOrderCustomizationRow } from '@/api/types/shop_system/shopOrderCustomization';
 
 export type ShopOrderQuery = IPageQuery & {
   orderId?: string;
@@ -49,6 +50,10 @@ export type ShopOrderRow = {
   status?: number;
   createTime?: string;
   orderType?: number;
+  hasCustomization?: boolean;
+  customizationSummaryStatus?: number | null;
+  customizationSummaryText?: string | null;
+  canDeliver?: boolean;
 };
 
 export type ShopOrderDetailItem = {
@@ -109,6 +114,11 @@ export type ShopOrderDetail = {
   platCouponUserList?: Array<Record<string, any>>;
   orderInfoList?: ShopOrderDetailItem[];
   orderStatusList?: ShopOrderStatusLog[];
+  hasCustomization?: boolean;
+  customizationSummaryStatus?: number | null;
+  customizationSummaryText?: string | null;
+  canDeliver?: boolean;
+  customizationList?: ShopOrderCustomizationRow[];
   [key: string]: any;
 };
 

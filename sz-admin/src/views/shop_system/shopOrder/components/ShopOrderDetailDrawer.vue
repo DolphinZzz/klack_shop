@@ -38,6 +38,7 @@
         <el-tab-pane label="商品信息" name="goodsInfo" />
         <el-tab-pane label="发货记录" name="deliveryInfo" />
         <el-tab-pane label="订单记录" name="orderRecord" />
+        <el-tab-pane label="定制信息" name="customizationInfo" />
       </el-tabs>
 
       <div class="tab-body">
@@ -151,6 +152,86 @@
             </div>
           </div>
         </template>
+
+        <template v-if="activeTab === 'customizationInfo'">
+          <div v-if="!customizationList.length" class="section-card">
+            <el-empty description="该订单暂不包含客制化商品" :image-size="72" />
+          </div>
+          <template v-else>
+            <div class="section-card custom-summary-bar">
+              <div class="custom-summary-left">
+                <span class="custom-summary-title">定制履约项（共 {{ customizationList.length }} 项）</span>
+              </div>
+              <el-tag
+                v-if="customizationSummary.hasCustomization"
+                :type="getCustomizationStatusTagType(customizationSummary.summaryStatus)"
+                effect="light"
+              >
+                {{ customizationSummary.summaryText || '-' }}
+              </el-tag>
+            </div>
+
+            <div v-for="item in customizationList" :key="item.id || item.customNo" class="section-card custom-item-card">
+              <div class="custom-item-head">
+                <div class="custom-item-title">
+                  <strong>{{ valueOf(item.productName) }}</strong>
+                  <span class="custom-item-sku">{{ valueOf(item.skuName) }} × {{ item.quantity ?? 1 }}</span>
+                  <span class="custom-item-no">定制单号：{{ valueOf(item.customNo) }}</span>
+                </div>
+                <el-tag :type="getCustomizationStatusTagType(item.status)" effect="light">
+                  {{ getCustomizationStatusLabel(item.status, item.statusText) }}
+                </el-tag>
+              </div>
+
+              <el-alert
+                v-if="item.rejectReason || item.status === CUSTOMIZATION_STATUS.REJECTED"
+                type="error"
+                :closable="false"
+                show-icon
+                class="custom-reject-alert"
+                title="审核驳回原因"
+                :description="item.rejectReason || '未填写驳回原因'"
+              />
+
+              <div class="custom-item-body">
+                <div class="custom-artwork-col">
+                  <el-image
+                    v-if="item.customImageUrl"
+                    class="custom-artwork-img"
+                    :src="item.customImageUrl"
+                    :preview-src-list="[item.customImageUrl]"
+                    fit="cover"
+                    preview-teleported
+                  />
+                  <div v-else class="custom-artwork-img goods-empty">暂无图片</div>
+                  <el-button
+                    v-if="item.customImageUrl"
+                    type="primary"
+                    link
+                    :icon="Download"
+                    @click="downloadCustomizationImage(item.customImageUrl, item.customNo)"
+                  >
+                    下载原图
+                  </el-button>
+                </div>
+
+                <div class="custom-meta-grid">
+                  <div><span>客户备注：</span>{{ valueOf(item.customRemark) }}</div>
+                  <div><span>审核状态：</span>{{ getCustomizationStatusLabel(item.status, item.statusText) }}</div>
+                  <div><span>审核人：</span>{{ valueOf(item.auditByName) }}</div>
+                  <div><span>审核时间：</span>{{ formatCustomizationDateTime(item.auditTime) }}</div>
+                  <div class="custom-span-2"><span>审核内部备注：</span>{{ valueOf(item.auditRemark) }}</div>
+                  <div><span>对接厂家：</span>{{ valueOf(item.factoryName) }}</div>
+                  <div><span>厂家生产单号：</span>{{ valueOf(item.factoryOrderNo) }}</div>
+                  <div class="custom-span-2"><span>生产备注：</span>{{ valueOf(item.factoryRemark) }}</div>
+                  <div><span>提交时间：</span>{{ formatCustomizationDateTime(item.createTime) }}</div>
+                  <div><span>派厂投产时间：</span>{{ formatCustomizationDateTime(item.productionStartTime) }}</div>
+                  <div><span>制作完成时间：</span>{{ formatCustomizationDateTime(item.productionFinishTime) }}</div>
+                </div>
+              </div>
+            </div>
+          </template>
+        </template>
       </div>
     </div>
   </el-drawer>
@@ -159,12 +240,21 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { ElMessage } from 'element-plus';
-import { Close, DocumentCopy } from '@element-plus/icons-vue';
+import { Close, DocumentCopy, Download } from '@element-plus/icons-vue';
 import { useDict } from '@/hooks/useDict';
 import { useDictOptions } from '@/hooks/useDictOptions';
 import { filterEnum } from '@/utils';
 import { getShopOrderDetailByOrderNoApi } from '@/api/modules/shop_system/shopOrder';
 import type { ShopOrderDetail, ShopOrderDetailItem, ShopOrderStatusLog } from '@/api/types/shop_system/shopOrder';
+import {
+  CUSTOMIZATION_STATUS,
+  computeCustomizationSummary,
+  formatCustomizationDateTime,
+  getCustomizationStatusLabel,
+  getCustomizationStatusTagType,
+  type ShopOrderCustomizationRow
+} from '@/api/types/shop_system/shopOrderCustomization';
+import { downloadCustomizationImage } from '@/utils/customization';
 
 defineOptions({
   name: 'ShopOrderDetailDrawer'
@@ -174,7 +264,7 @@ useDict(['order_status']);
 
 const visible = ref(false);
 const loading = ref(false);
-const activeTab = ref<'orderInfo' | 'goodsInfo' | 'deliveryInfo' | 'orderRecord'>('orderInfo');
+const activeTab = ref<'orderInfo' | 'goodsInfo' | 'deliveryInfo' | 'orderRecord' | 'customizationInfo'>('orderInfo');
 const detail = ref<ShopOrderDetail | null>(null);
 
 const orderStatusOptions = useDictOptions('order_status');
@@ -225,6 +315,21 @@ const statusLogs = computed<ShopOrderStatusLog[]>(() => {
   return detail.value?.orderStatusList || [];
 });
 
+const customizationList = computed<ShopOrderCustomizationRow[]>(() => {
+  return detail.value?.customizationList || [];
+});
+
+const customizationSummary = computed(() => {
+  if (detail.value?.customizationSummaryStatus !== undefined && detail.value?.customizationSummaryStatus !== null) {
+    return {
+      hasCustomization: true,
+      summaryStatus: detail.value.customizationSummaryStatus,
+      summaryText: detail.value.customizationSummaryText || getCustomizationStatusLabel(detail.value.customizationSummaryStatus)
+    };
+  }
+  return computeCustomizationSummary(customizationList.value);
+});
+
 const goodsTotalAmount = computed(() => {
   const total = goodsList.value.reduce((sum, item) => {
     const price = Number(item?.price || 0);
@@ -267,11 +372,20 @@ const changeTypeLabel = (changeType?: string) => {
   const map: Record<string, string> = {
     create_order: '订单生成',
     pay_order: '订单支付',
+    pay_success: '订单支付',
+    delivery: '订单发货',
     delivery_order: '订单发货',
+    user_take_delivery: '用户收货',
     receive_order: '订单收货',
+    order_eval: '用户评价',
     finish_order: '订单完成',
     cancel_order: '订单取消',
-    refund_order: '订单退款'
+    refund_order: '订单退款',
+    custom_submit: '提交定制图案',
+    custom_reupload: '重传定制图案',
+    custom_approve: '定制审核通过',
+    custom_reject: '定制审核驳回',
+    custom_complete: '定制制作完成'
   };
   if (!changeType) return '-';
   return map[changeType] || changeType;
@@ -545,6 +659,87 @@ defineExpose({
   color: #909399;
 }
 
+.custom-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.custom-summary-title {
+  color: #303133;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.custom-item-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #ebeef5;
+}
+
+.custom-item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  color: #303133;
+}
+
+.custom-item-sku,
+.custom-item-no {
+  color: #909399;
+  font-size: 13px;
+}
+
+.custom-reject-alert {
+  margin-top: 12px;
+}
+
+.custom-item-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+  margin-top: 14px;
+}
+
+.custom-artwork-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.custom-artwork-img {
+  width: 112px;
+  height: 112px;
+  border-radius: 8px;
+  background: #f2f3f5;
+}
+
+.custom-meta-grid {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 18px;
+  color: #606266;
+  font-size: 14px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.custom-meta-grid span {
+  color: #909399;
+}
+
+.custom-span-2 {
+  grid-column: span 2;
+}
+
 @media (max-width: 1200px) {
   .summary-title {
     font-size: 20px;
@@ -560,6 +755,19 @@ defineExpose({
 
   .row.three-col {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .custom-item-body {
+    flex-direction: column;
+  }
+
+  .custom-meta-grid {
+    width: 100%;
+    grid-template-columns: 1fr;
+  }
+
+  .custom-span-2 {
+    grid-column: span 1;
   }
 }
 </style>

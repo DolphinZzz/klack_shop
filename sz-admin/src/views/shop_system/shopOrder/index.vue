@@ -18,9 +18,27 @@
         </div>
       </template>
 
+      <template #customizationSummaryStatus="{ row }">
+        <el-tag v-if="row.hasCustomization" :type="getCustomizationStatusTagType(row.customizationSummaryStatus)" effect="light">
+          {{ getCustomizationStatusLabel(row.customizationSummaryStatus, row.customizationSummaryText) }}
+        </el-tag>
+        <span v-else>-</span>
+      </template>
+
       <template #operation="{ row }">
         <el-button type="primary" link :icon="View" @click="openDetail(row)">详情</el-button>
-        <el-button v-if="showDeliverAction(row)" type="primary" link :icon="Box" @click="openDeliverDialog(row)">发货</el-button>
+        <template v-if="showDeliverAction(row)">
+          <el-tooltip
+            v-if="isDeliverBlockedByCustomization(row)"
+            content="订单含客制化键盘，需在「定制订单管理」完成制作后才可发货"
+            placement="top"
+          >
+            <span class="deliver-disabled-wrap">
+              <el-button type="primary" link :icon="Box" disabled>发货</el-button>
+            </span>
+          </el-tooltip>
+          <el-button v-else type="primary" link :icon="Box" @click="openDeliverDialog(row)">发货</el-button>
+        </template>
       </template>
     </ProTable>
 
@@ -31,7 +49,13 @@
           <el-input :model-value="deliverForm.orderNo" disabled />
         </el-form-item>
         <el-form-item label="快递模板" required>
-          <el-select v-model="deliverForm.expressTemplateId" class="deliver-select" clearable filterable placeholder="请选择快递模板">
+          <el-select
+            v-model="deliverForm.expressTemplateId"
+            class="deliver-select"
+            clearable
+            filterable
+            placeholder="请选择快递模板"
+          >
             <el-option v-for="item in expressTemplateOptions" :key="item.id" :label="item.label" :value="item.id" />
           </el-select>
         </el-form-item>
@@ -55,6 +79,7 @@ import ShopOrderDetailDrawer from '@/views/shop_system/shopOrder/components/Shop
 import { useDictOptions } from '@/hooks/useDictOptions';
 import type { ColumnProps, ProTableInstance, SearchProps } from '@/components/ProTable/interface';
 import type { ShopOrderQuery, ShopOrderRow } from '@/api/types/shop_system/shopOrder';
+import { getCustomizationStatusLabel, getCustomizationStatusTagType } from '@/api/types/shop_system/shopOrderCustomization';
 import type { ShopExpressTemplateRow } from '@/api/types/shop_system/shopExpressTemplate';
 import { useDict } from '@/hooks/useDict';
 
@@ -110,6 +135,7 @@ const columns: ColumnProps<ShopOrderRow>[] = [
       tagType: 'callbackShowStyle'
     }
   },
+  { prop: 'customizationSummaryStatus', label: '定制进度', minWidth: 140 },
   { prop: 'createTime', label: '创建时间', minWidth: 180 },
   { prop: 'orderType', label: '订单类型', minWidth: 100 },
   { prop: 'operation', label: '操作', width: 170, fixed: 'right' }
@@ -179,8 +205,11 @@ const openDetail = (row: ShopOrderRow) => {
 
 const showDeliverAction = (row: ShopOrderRow) => {
   const orderNo = String(row?.orderId || '').trim();
-  const isPendingDeliveryTab = activeStatusTab.value === '0';
-  return isPendingDeliveryTab && Boolean(orderNo) && Number(row?.paid) === 1 && Number(row?.status) === 0;
+  return Boolean(orderNo) && Number(row?.paid) === 1 && Number(row?.status) === 0;
+};
+
+const isDeliverBlockedByCustomization = (row: ShopOrderRow) => {
+  return Boolean(row?.hasCustomization) && row?.canDeliver !== true;
 };
 
 const loadExpressTemplateOptions = async () => {
@@ -278,5 +307,10 @@ const submitDeliver = async () => {
 .deliver-select {
   width: 100%;
 }
-</style>
 
+.deliver-disabled-wrap {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 12px;
+}
+</style>

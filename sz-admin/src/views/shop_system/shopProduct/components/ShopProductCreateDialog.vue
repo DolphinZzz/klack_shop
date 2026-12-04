@@ -210,6 +210,7 @@ type AttrValueRow = {
   weight?: number;
   volume?: number;
   isShow?: boolean;
+  isCustomizable?: boolean;
   sku?: string;
   isDefault?: boolean;
   attrValue?: string;
@@ -476,7 +477,8 @@ async function loadDetail(productId: number) {
         attr_arr: attrArr, // ⭐ 关键
         attrValueShow,
         attrValue: JSON.stringify(attrValueShow),
-        isDefault: v.isDefault === 1,
+        isDefault: v.isDefault === 1 || v.isDefault === true,
+        isCustomizable: Number(v.isCustomizable) === 1 || v.isCustomizable === true,
         index: v.index ?? idx + 1
       };
     });
