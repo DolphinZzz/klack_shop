@@ -1,4 +1,3 @@
-import re
 from typing import Literal
 
 from langchain_core.messages import AIMessage, BaseMessage
@@ -13,10 +12,6 @@ from .human_handoff import init_human_handoff_agent
 from .intent_router import router
 from .recommend_order import init_recommend_order_agent
 from .schemas import CustomerAgentState
-
-_NON_CUSTOM_IMAGE_INTENT_RE = re.compile(
-    r"(退款|退货|换货|售后|维权|坏了|破损|少件|发错|物流|快递|发货|订单状态|维修|投诉|举报|差评|索赔|转人工|人工客服|加急纠纷)"
-)
 
 
 def find_previous_ai_message(messages: list[BaseMessage]) -> str:
@@ -101,14 +96,11 @@ def route_node(
 
     result = router.route(query, context)
 
-    # 带图消息保护：未命中明确售后/投诉/转人工诉求（或上一轮已在定制流）时优先进入 custom_keycap_order
+    # 带图消息保护：尊重 LLM 识别出的售后/转人工意图，其余（含寒暄/兜底/普通推荐）优先进入 custom_keycap_order
     if image_urls:
         if isinstance(result, str):
             target_intent = "custom_keycap_order"
-        elif (
-            result.intent in ("after_sales", "human_handoff")
-            and _NON_CUSTOM_IMAGE_INTENT_RE.search(query)
-        ):
+        elif result.intent in ("after_sales", "human_handoff"):
             target_intent = result.intent
         else:
             target_intent = "custom_keycap_order"

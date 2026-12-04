@@ -87,11 +87,18 @@ def test_chat_and_client_body_image_url_validation():
             image_urls=["/1.png", "/2.png", "/3.png", "/4.png"],
         )
 
-    # 非法协议 / 空 URL / 超长 URL 必须失败
+    # 非法协议 / 空 URL / 危险路径 / 空白或控制字符 / 超长 URL 必须失败
     for bad_url in (
         "javascript:alert(1)",
         "data:image/png;base64,iVBORw0KGgo=",
+        "file:///etc/passwd",
         "//evil.example.com/x.png",
+        "/\\evil.com/a.png",
+        "/",
+        "https://",
+        "https://cdn.example.com/a b.png",
+        "https://cdn.example.com/a\nb.png",
+        "https://cdn.example.com/a\x7fb.png",
         "",
         "   ",
         "/" + "a" * 512,
@@ -124,10 +131,12 @@ def test_resume_request_custom_fields_and_url_validation():
     assert valid_compat.custom_image_url == "https://cdn.example.com/custom.png"
     assert valid_compat.custom_remark == "樱花粉配色"
 
-    # 允许不传 custom_image_url，且空白 remark 归一化为 None
+    # 允许不传 custom_image_url；空白 remark 归一化为 ""（显式清空草稿备注），未传时为 None
     plain_req = ChatResumeRequest(thread_id=tid, action="cancel", custom_remark="   ")
     assert plain_req.custom_image_url is None
-    assert plain_req.custom_remark is None
+    assert plain_req.custom_remark == ""
+    omitted_req = ChatResumeRequest(thread_id=tid, action="cancel")
+    assert omitted_req.custom_remark is None
 
     # custom_remark 边界校验：500 字允许，501 字拒绝
     exact_500 = "注" * 500
@@ -140,7 +149,16 @@ def test_resume_request_custom_fields_and_url_validation():
     with pytest.raises(ValidationError):
         ClientResumeBody(action="confirm", custom_remark=over_500)
 
-    for bad_url in ("javascript:alert(1)", "data:image/png;base64,abc", "", "/" + "x" * 512):
+    for bad_url in (
+        "javascript:alert(1)",
+        "data:image/png;base64,abc",
+        "/\\evil.com/a.png",
+        "/",
+        "https://cdn.example.com/a b.png",
+        "https://cdn.example.com/a\nb.png",
+        "",
+        "/" + "x" * 512,
+    ):
         with pytest.raises(ValidationError):
             ChatResumeRequest(thread_id=tid, action="confirm", custom_image_url=bad_url)
         with pytest.raises(ValidationError):
@@ -452,6 +470,11 @@ async def test_client_compat_http_image_forwarding_and_guest_rejection():
         side_effect=AssertionError("访客传图不应调用 guest_agent")
     )
 
+    _MISSING = object()
+    saved_state = {
+        attr: getattr(fastapi_app.state, attr, _MISSING)
+        for attr in ("redis", "agent", "guest_agent")
+    }
     fastapi_app.dependency_overrides[get_session] = override_get_session
     fastapi_app.state.redis = MagicMock()
     fastapi_app.state.agent = MagicMock()
@@ -530,4 +553,10 @@ async def test_client_compat_http_image_forwarding_and_guest_rejection():
                 assert captured_resume_requests[0].custom_remark == "加急定制"
     finally:
         fastapi_app.dependency_overrides.clear()
+        for attr, prev_val in saved_state.items():
+            if prev_val is _MISSING:
+                if hasattr(fastapi_app.state, attr):
+                    delattr(fastapi_app.state, attr)
+            else:
+                setattr(fastapi_app.state, attr, prev_val)
 

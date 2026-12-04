@@ -320,6 +320,45 @@ def test_route_node_image_context_and_custom_keycap_routing():
     assert "[用户本轮上传了 1 张定制图案图片]" in captured_contexts[0]
     assert cmd_refund_img.goto == "after_sales"
 
+    # 3b. 带图且 LLM 识别为 after_sales / human_handoff（即使不含特定关键词）也必须保留原意图
+    with patch.object(
+        global_router,
+        "route",
+        return_value=RouteResult(intent="after_sales", reason="商品故障咨询"),
+    ):
+        cmd_defect_img = route_node(
+            {
+                "messages": [
+                    HumanMessage(
+                        content="按键没反应怎么处理",
+                        additional_kwargs={"image_urls": ["/oss/defect.png"]},
+                    )
+                ],
+                "active_workflow": "",
+            }
+        )
+    assert cmd_defect_img.goto == "after_sales"
+    assert cmd_defect_img.update["active_workflow"] == "after_sales"
+
+    with patch.object(
+        global_router,
+        "route",
+        return_value=RouteResult(intent="human_handoff", reason="用户要求真人沟通"),
+    ):
+        cmd_handoff_img = route_node(
+            {
+                "messages": [
+                    HumanMessage(
+                        content="帮我找真人沟通一下",
+                        additional_kwargs={"image_urls": ["/oss/issue.png"]},
+                    )
+                ],
+                "active_workflow": "",
+            }
+        )
+    assert cmd_handoff_img.goto == "human_handoff"
+    assert cmd_handoff_img.update["active_workflow"] == "human_handoff"
+
     # 4. 寒暄文本 + 附带图片，不得被寒暄快路径吞掉图片，应进入 custom_keycap_order
     cmd_hi_img = route_node(
         {
@@ -452,6 +491,8 @@ async def test_custom_keycap_order_subgraph_autobind_resume_and_invalid_url_guar
         ),
     ):
         agent = await init_customer_agent(checkpointer)
+        _MISSING = object()
+        prev_agent = getattr(fastapi_app.state, "agent", _MISSING)
         fastapi_app.state.agent = agent
         fastapi_app.dependency_overrides[get_session] = override_get_session
 
@@ -512,6 +553,11 @@ async def test_custom_keycap_order_subgraph_autobind_resume_and_invalid_url_guar
                 )
         finally:
             fastapi_app.dependency_overrides.clear()
+            if prev_agent is _MISSING:
+                if hasattr(fastapi_app.state, "agent"):
+                    delattr(fastapi_app.state, "agent")
+            else:
+                fastapi_app.state.agent = prev_agent
             await engine.dispose()
 
     # 3. Review Focus #5: 直接恢复子图传入空串、None 或 javascript:alert(1) 必须被拦截，绝不调 direct_create_order
@@ -585,6 +631,55 @@ async def test_custom_keycap_order_subgraph_autobind_resume_and_invalid_url_guar
     fake_mall.direct_create_order.assert_not_awaited()
     assert canceled.get("pending_order_draft") is None
     assert "取消" in canceled["messages"][-1].content
+
+    # 5. 清空预填的 custom_remark：显式传入 custom_remark="" 时必须清空草稿默认备注，传 None 给 direct_create_order
+    fake_mall.direct_create_order.reset_mock()
+    clear_checkpointer = MemorySaver()
+    with (
+        patch(
+            "app.agents.custom_keycap_order.create_agent",
+            return_value=SimpleNamespace(ainvoke=_fake_custom_agent),
+        ),
+        patch("app.agents.custom_keycap_order.get_mall_client", return_value=fake_mall),
+        patch(
+            "app.agents.intent_router.IntentRouter.route_model",
+            new=SimpleNamespace(
+                invoke=lambda _msgs: RouteResult(intent="custom_keycap_order", reason="定制下单")
+            ),
+        ),
+    ):
+        graph = await init_customer_agent(clear_checkpointer)
+        cfg = {"configurable": {"thread_id": "clear-remark-1", "user_id": 1001}}
+        await graph.ainvoke(
+            {
+                "messages": [HumanMessage(content="定制 K80")],
+                "uploaded_custom_images": ["/oss/custom_keycap/latest.png"],
+                "user_id": 1001,
+            },
+            cfg,
+        )
+        cleared_res = await graph.ainvoke(
+            Command(
+                resume={
+                    "action": "confirm",
+                    "address_id": 501,
+                    "custom_image_url": "/oss/custom_keycap/latest.png",
+                    "custom_remark": "",
+                }
+            ),
+            cfg,
+        )
+    fake_mall.direct_create_order.assert_awaited_once_with(
+        user_id=1001,
+        product_id=201,
+        sku_id=3001,
+        quantity=1,
+        address_id=501,
+        idempotency_key="draft-custom-001",
+        custom_image_url="/oss/custom_keycap/latest.png",
+        custom_remark=None,
+    )
+    assert cleared_res["turn_cards"][0]["payload"]["custom_remark"] == ""
 
 
 @pytest.mark.asyncio

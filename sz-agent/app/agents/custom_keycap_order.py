@@ -309,17 +309,16 @@ async def init_custom_keycap_order_agent(*, guest_mode: bool = False) -> Compile
         if addr_err is not None or selected_address_id is None:
             return addr_err  # type: ignore[return-value]
 
-        raw_remark = (
-            resume_payload.get("custom_remark")
-            if isinstance(resume_payload, Mapping)
-            and resume_payload.get("custom_remark") is not None
-            else draft.get("custom_remark")
-        )
-        custom_remark = (
+        if isinstance(resume_payload, Mapping) and resume_payload.get("custom_remark") is not None:
+            raw_remark: Any = resume_payload.get("custom_remark")
+        else:
+            raw_remark = draft.get("custom_remark")
+        cleaned_remark = (
             str(raw_remark).strip()[:MAX_CUSTOM_REMARK_LENGTH]
             if raw_remark is not None
             else ""
         )
+        final_custom_remark: str | None = cleaned_remark or None
 
         product_id_int = to_int(draft.get("product_id"), 0)
         sku_id_int = to_int(draft.get("sku_id"), 0)
@@ -333,7 +332,7 @@ async def init_custom_keycap_order_agent(*, guest_mode: bool = False) -> Compile
                 address_id=selected_address_id,
                 idempotency_key=str(draft["draft_id"]),
                 custom_image_url=validated_image_url,
-                custom_remark=custom_remark or None,
+                custom_remark=final_custom_remark,
             )
         except MallClientError as exc:
             return await _handle_direct_create_error(
@@ -354,7 +353,7 @@ async def init_custom_keycap_order_agent(*, guest_mode: bool = False) -> Compile
                 extra_fields={
                     "is_customizable": True,
                     "custom_image_url": validated_image_url,
-                    "custom_remark": custom_remark,
+                    "custom_remark": cleaned_remark,
                 },
             )
         )

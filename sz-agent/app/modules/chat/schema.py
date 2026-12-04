@@ -18,12 +18,20 @@ def validate_image_url(url: str) -> str:
         raise ValueError("图片 URL 不能为空")
     if len(cleaned) > MAX_IMAGE_URL_LENGTH:
         raise ValueError(f"图片 URL 长度不能超过 {MAX_IMAGE_URL_LENGTH} 个字符")
-    if cleaned.startswith(("http://", "https://")):
-        parsed = urlparse(cleaned)
-        if not parsed.netloc:
-            raise ValueError("非法的图片 URL 格式")
+    if any(c.isspace() or ord(c) <= 0x20 or ord(c) == 0x7F for c in cleaned):
+        raise ValueError("图片 URL 不能包含空白或控制字符")
+    if cleaned.startswith("/"):
+        if len(cleaned) <= 1 or cleaned.startswith("//") or cleaned.startswith("/\\"):
+            raise ValueError("非法的站内图片路径")
         return cleaned
-    if cleaned.startswith("/") and not cleaned.startswith("//"):
+    if cleaned.lower().startswith(("http://", "https://")):
+        parsed = urlparse(cleaned)
+        try:
+            hostname = parsed.hostname
+        except ValueError as exc:
+            raise ValueError("非法的图片 URL 格式") from exc
+        if not hostname or "\\" in parsed.netloc:
+            raise ValueError("非法的图片 URL 格式")
         return cleaned
     raise ValueError("图片 URL 必须以 http://、https:// 或 / 开头")
 
@@ -75,12 +83,10 @@ class ChatResumeInput(BaseModel):
     @field_validator("custom_remark")
     @classmethod
     def validate_custom_remark(cls, value: str | None) -> str | None:
-        """校验并规范化定制备注，空白归一化为 None，上限 500 字。"""
+        """校验并规范化定制备注：None 表示未传（沿用草稿），空白归一化为 ""（显式清空），上限 500 字。"""
         if value is None:
             return None
         cleaned = value.strip()
-        if not cleaned:
-            return None
         if len(cleaned) > MAX_CUSTOM_REMARK_LENGTH:
             raise ValueError(f"定制备注长度不能超过 {MAX_CUSTOM_REMARK_LENGTH} 个字符")
         return cleaned
