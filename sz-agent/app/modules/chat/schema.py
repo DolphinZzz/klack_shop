@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 MAX_IMAGE_URL_LENGTH = 512
 MAX_CHAT_IMAGE_COUNT = 3
+MAX_CUSTOM_REMARK_LENGTH = 500
 
 
 def validate_image_url(url: str) -> str:
@@ -70,6 +71,19 @@ class ChatResumeInput(BaseModel):
         if value is None:
             return None
         return validate_image_url(value)
+
+    @field_validator("custom_remark")
+    @classmethod
+    def validate_custom_remark(cls, value: str | None) -> str | None:
+        """校验并规范化定制备注，空白归一化为 None，上限 500 字。"""
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if len(cleaned) > MAX_CUSTOM_REMARK_LENGTH:
+            raise ValueError(f"定制备注长度不能超过 {MAX_CUSTOM_REMARK_LENGTH} 个字符")
+        return cleaned
 
 
 class ChatResumeRequest(ChatResumeInput):

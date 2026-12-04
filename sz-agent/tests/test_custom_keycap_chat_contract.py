@@ -124,10 +124,21 @@ def test_resume_request_custom_fields_and_url_validation():
     assert valid_compat.custom_image_url == "https://cdn.example.com/custom.png"
     assert valid_compat.custom_remark == "樱花粉配色"
 
-    # 允许不传 custom_image_url
-    plain_req = ChatResumeRequest(thread_id=tid, action="cancel")
+    # 允许不传 custom_image_url，且空白 remark 归一化为 None
+    plain_req = ChatResumeRequest(thread_id=tid, action="cancel", custom_remark="   ")
     assert plain_req.custom_image_url is None
     assert plain_req.custom_remark is None
+
+    # custom_remark 边界校验：500 字允许，501 字拒绝
+    exact_500 = "注" * 500
+    assert ChatResumeRequest(thread_id=tid, action="confirm", custom_remark=exact_500).custom_remark == exact_500
+    assert ClientResumeBody(action="confirm", custom_remark=f"  {exact_500}  ").custom_remark == exact_500
+
+    over_500 = "注" * 501
+    with pytest.raises(ValidationError):
+        ChatResumeRequest(thread_id=tid, action="confirm", custom_remark=over_500)
+    with pytest.raises(ValidationError):
+        ClientResumeBody(action="confirm", custom_remark=over_500)
 
     for bad_url in ("javascript:alert(1)", "data:image/png;base64,abc", "", "/" + "x" * 512):
         with pytest.raises(ValidationError):
