@@ -282,6 +282,11 @@ class ShopOrderCustomizationOrderFlowTest {
             ));
             assertThrows(BusinessException.class, () -> shopOrderService.orderCreate(dataUrlDto));
 
+            ShopOrderDTO.Create tooLongUrlDto = baseCreateDto(orderNo, "55", List.of(
+                    customizationItem(10L, "https://cdn.example.com/" + "a".repeat(500), null)
+            ));
+            assertThrows(BusinessException.class, () -> shopOrderService.orderCreate(tooLongUrlDto));
+
             verify(shopOrderMapper, never()).update(any(ShopOrder.class), any(Boolean.class));
             verify(shopOrderCustomizationService, never()).createPendingRecords(any(), any());
             verify(shopOrderCustomizationMapper, never()).insert(any(ShopOrderCustomization.class));
@@ -320,6 +325,69 @@ class ShopOrderCustomizationOrderFlowTest {
             verify(shopOrderStatusService, times(1)).save(statusCaptor.capture());
             assertEquals(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_SUBMIT, statusCaptor.getValue().getChangeType());
         }
+    }
+
+    @Test
+    void orderCreate_rejectsRepeatSubmissionWhenCustomizationsAlreadyExist() {
+        String orderNo = "ORD501";
+        long userId = 101L;
+
+        ShopOrder preOrder = new ShopOrder()
+                .setId(501L)
+                .setOrderId(orderNo)
+                .setUid(userId)
+                .setCartIds("10")
+                .setPaid(0)
+                .setStatus(0)
+                .setSeckillId(0);
+
+        ShopUserAddress address = new ShopUserAddress();
+        address.setId(55L);
+        address.setUid(userId);
+
+        ShopProductCartAndSkuVO customCart = new ShopProductCartAndSkuVO();
+        customCart.setId(10L);
+        customCart.setUid(userId);
+        customCart.setProductId(100L);
+        customCart.setSkuId(1000L);
+        customCart.setProductName("KlackCraft 75");
+        customCart.setSku("客制化键帽白");
+        customCart.setPrice(new BigDecimal("499.00"));
+        customCart.setPostage(BigDecimal.ZERO);
+        customCart.setCartNum(1);
+        customCart.setIsCustomizable(1);
+
+        ShopUser user = new ShopUser();
+        user.setUid(userId);
+        user.setIntegral(0);
+
+        ShopOrderCustomization existing = buildCustomizationRow(1L, 501L,
+                ShopOrderCustomizationStatusEnum.PENDING_PAYMENT.getCode());
+
+        when(shopOrderMapper.selectByOrderNoAndUid(orderNo, userId)).thenReturn(preOrder);
+        when(shopUserAddressMapper.selectActiveByIdAndUid(55L, userId)).thenReturn(address);
+        when(shopUserAddressMapper.selectDefaultByUid(userId)).thenReturn(address);
+        when(shopOrderMapper.selectOrderCartWithSku(eq(List.of(10L)), eq(userId), eq(null)))
+                .thenAnswer(inv -> new ArrayList<>(List.of(customCart)));
+        when(shopUserService.getById(userId)).thenReturn(user);
+        when(shopProductCouponUserMapper.selectByUidOrderByCreateTimeDesc(userId)).thenReturn(List.of());
+        when(shopOrderCustomizationMapper.selectActiveByOrderId(501L)).thenReturn(List.of(existing));
+
+        ShopOrderDTO.Create repeatDto = baseCreateDto(orderNo, "55", List.of(
+                customizationItem(10L, "https://cdn.example.com/keycap/art.png", "再次提交")
+        ));
+
+        try (MockedStatic<StpUserUtil> stpMock = mockStatic(StpUserUtil.class)) {
+            stpMock.when(StpUserUtil::getLoginIdAsLong).thenReturn(userId);
+
+            BusinessException ex = assertThrows(BusinessException.class, () -> shopOrderService.orderCreate(repeatDto));
+            assertTrue(ex.getMessage().contains("请勿重复下单"));
+        }
+
+        verify(shopOrderMapper, never()).update(any(ShopOrder.class), any(Boolean.class));
+        verify(shopProductCouponUserMapper, never()).markUsedByIdAndUid(anyLong(), anyLong(), any());
+        verify(shopOrderCustomizationService, never()).createPendingRecords(any(), any());
+        verify(shopOrderCustomizationMapper, never()).insert(any(ShopOrderCustomization.class));
     }
 
     @Test

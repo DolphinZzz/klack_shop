@@ -321,6 +321,10 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         CartSummary summary = summarizeCartItems(detail.getOrderInfoList());
         List<ShopOrderCustomization> customizationRecords = validateAndBuildCustomizations(
                 order, userId, detail.getOrderInfoList(), dto.getCustomizations());
+        if (!customizationRecords.isEmpty()) {
+            CommonResponseEnum.INVALID.message("当前订单已提交定制信息，请勿重复下单，请前往支付页面完成支付")
+                    .assertTrue(!safeListByOrderId(order.getId()).isEmpty());
+        }
 
         CouponConfirmResult couponResult = resolveAndValidateCouponForCreate(userId, dto.getPlatUserCouponId(), goodsTotal, summary);
         IntegralDeduction integralDeduction = calculateIntegralDeduction(userId, Boolean.TRUE.equals(dto.getIsUseIntegral()),
