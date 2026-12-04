@@ -32,4 +32,7 @@ public class ShopFrontOrderDetailVO extends ShopFrontOrderVO {
 
     @Schema(description = "订单状态记录")
     private List<ShopOrderStatusVO> orderStatusList;
+
+    @Schema(description = "客制化定制列表")
+    private List<ShopOrderCustomizationVO> customizationList;
 }

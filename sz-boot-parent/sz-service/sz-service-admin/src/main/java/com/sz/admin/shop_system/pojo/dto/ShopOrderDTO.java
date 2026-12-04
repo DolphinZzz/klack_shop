@@ -132,6 +132,23 @@ public class ShopOrderDTO {
 
        private String preOrderNo;
 
+       @Schema(description = "客制化图案配置列表")
+       private List<CustomizationItem> customizations;
+
+    }
+
+    @Data
+    @Schema(description = "下单定制图案项")
+    public static class CustomizationItem {
+
+        @Schema(description = "购物车商品行ID")
+        private Long cartId;
+
+        @Schema(description = "定制图案URL")
+        private String customImageUrl;
+
+        @Schema(description = "客户定制需求备注")
+        private String customRemark;
     }
 
     /**

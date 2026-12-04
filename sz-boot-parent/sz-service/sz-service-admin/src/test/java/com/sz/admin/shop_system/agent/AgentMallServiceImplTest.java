@@ -35,6 +35,7 @@ import com.sz.admin.shop_system.properties.ShopPaymentProperties;
 import com.sz.admin.shop_system.service.ShopCategoryService;
 import com.sz.admin.shop_system.service.ShopExpressService;
 import com.sz.admin.shop_system.service.ShopFlashSaleService;
+import com.sz.admin.shop_system.service.ShopOrderCustomizationService;
 import com.sz.admin.shop_system.service.ShopOrderStatusService;
 import com.sz.admin.shop_system.service.ShopProductAttrValueService;
 import com.sz.admin.shop_system.service.ShopProductService;
@@ -122,6 +123,8 @@ class AgentMallServiceImplTest {
     private ShopCategoryService shopCategoryService;
     @Mock
     private TransactionTemplate transactionTemplate;
+    @Mock
+    private ShopOrderCustomizationService shopOrderCustomizationService;
 
     private ShopOrderServiceImpl shopOrderService;
     private AgentMallServiceImpl agentMallService;
@@ -154,7 +157,8 @@ class AgentMallServiceImplTest {
                 redisTemplate,
                 shopPaymentProperties,
                 shopFlashSaleService,
-                transactionTemplate
+                transactionTemplate,
+                shopOrderCustomizationService
         );
         ReflectionTestUtils.setField(shopOrderService, "mapper", shopOrderMapper);
 

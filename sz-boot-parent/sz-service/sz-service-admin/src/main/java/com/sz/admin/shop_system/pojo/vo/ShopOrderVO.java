@@ -54,5 +54,17 @@ public class ShopOrderVO {
     @Schema(description = "订单类型(0普通 1秒杀 2砍价 3拼团)")
     private Integer orderType;
 
+    @Schema(description = "是否包含客制化商品")
+    private Boolean hasCustomization;
+
+    @Schema(description = "客制化聚合状态")
+    private Integer customizationSummaryStatus;
+
+    @Schema(description = "客制化聚合状态文案")
+    private String customizationSummaryText;
+
+    @Schema(description = "是否允许发货")
+    private Boolean canDeliver;
+
 }
 

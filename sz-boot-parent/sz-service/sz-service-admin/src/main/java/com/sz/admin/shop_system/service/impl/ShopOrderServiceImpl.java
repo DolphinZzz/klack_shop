@@ -28,6 +28,7 @@ import com.sz.admin.shop_system.pojo.po.ShopExpressTemplate;
 import com.sz.admin.shop_system.pojo.po.ShopFlashSale;
 import com.sz.admin.shop_system.pojo.po.ShopOrder;
 import com.sz.admin.shop_system.pojo.po.ShopOrderAfterSale;
+import com.sz.admin.shop_system.pojo.po.ShopOrderCustomization;
 import com.sz.admin.shop_system.pojo.po.ShopOrderStatus;
 import com.sz.admin.shop_system.pojo.po.ShopProduct;
 import com.sz.admin.shop_system.pojo.po.ShopProductAttrValue;
@@ -46,6 +47,8 @@ import com.sz.admin.shop_system.pojo.vo.ShopFrontOrderVO;
 import com.sz.admin.shop_system.pojo.vo.ShopFrontProductCommentVO;
 import com.sz.admin.shop_system.pojo.vo.ShopOrderAdminDetailVO;
 import com.sz.admin.shop_system.pojo.vo.ShopOrderCreateVO;
+import com.sz.admin.shop_system.pojo.vo.ShopOrderCustomizationVO;
+import com.sz.admin.shop_system.pojo.vo.ShopOrderCustomizationVO.OrderCustomizationSummary;
 import com.sz.admin.shop_system.pojo.vo.ShopOrderPaymentInfoVO;
 import com.sz.admin.shop_system.pojo.vo.ShopOrderStatusVO;
 import com.sz.admin.shop_system.pojo.vo.ShopOrderVO;
@@ -55,6 +58,7 @@ import com.sz.admin.shop_system.pojo.vo.ShopProductCartAndSkuVO;
 import com.sz.admin.shop_system.properties.ShopPaymentProperties;
 import com.sz.admin.shop_system.service.ShopExpressService;
 import com.sz.admin.shop_system.service.ShopFlashSaleService;
+import com.sz.admin.shop_system.service.ShopOrderCustomizationService;
 import com.sz.admin.shop_system.service.ShopOrderService;
 import com.sz.admin.shop_system.service.ShopOrderStatusService;
 import com.sz.admin.shop_system.service.ShopProductAttrValueService;
@@ -84,10 +88,12 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -126,6 +132,7 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
     );
     private static final int ORDER_TYPE_NORMAL = 0;
     private static final int ORDER_TYPE_FLASH = 1;
+    private static final int ORDER_STATUS_PENDING_SHIPMENT = 0;
 
     private final ShopUserService shopUserService;
     private final ShopProductCartMapper shopProductCartMapper;
@@ -148,6 +155,7 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
     private final ShopPaymentProperties shopPaymentProperties;
     private final ShopFlashSaleService shopFlashSaleService;
     private final TransactionTemplate transactionTemplate;
+    private final ShopOrderCustomizationService shopOrderCustomizationService;
 
     // ==================== 一、业务编排层 ====================
 
@@ -193,6 +201,7 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         CommonResponseEnum.INVALID.message("商品规格不存在").assertNull(sku);
         CommonResponseEnum.INVALID.message("商品规格与商品不匹配")
                 .assertTrue(sku.getProductId() == null || !dto.getProductId().equals(sku.getProductId()));
+        assertSkuNotCustomizableForFlashSale(sku);
 
         String lockKey = buildFlashReserveLockKey(flashSale.getId(), sku.getId());
         boolean lockSuccess = Boolean.TRUE.equals(redisTemplate.opsForValue().setIfAbsent(lockKey, String.valueOf(userId), 5, TimeUnit.SECONDS));
@@ -205,6 +214,7 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void update(ShopOrderDTO.Update dto) {
         ShopOrder shopOrder = getById(dto.getId());
         CommonResponseEnum.INVALID_ID.assertNull(shopOrder);
@@ -218,6 +228,9 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
                     .assertTrue(!ShopOrderStatusEnum.canTransfer(currentStatus, newStatus));
             shopOrder.setStatus(newStatus);
             saveOrUpdate(shopOrder);
+            if (Objects.equals(newStatus, ShopOrderStatusEnum.CANCELLED.getCode())) {
+                shopOrderCustomizationService.cancelPendingByOrderId(shopOrder.getId());
+            }
             addOrderStatusLog(shopOrder, newStatus);
         }
     }
@@ -306,6 +319,8 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         BigDecimal goodsTotal = new BigDecimal(detail.getPayFee());
         BigDecimal freightTotal = new BigDecimal(detail.getFreightTotalFee());
         CartSummary summary = summarizeCartItems(detail.getOrderInfoList());
+        List<ShopOrderCustomization> customizationRecords = validateAndBuildCustomizations(
+                order, userId, detail.getOrderInfoList(), dto.getCustomizations());
 
         CouponConfirmResult couponResult = resolveAndValidateCouponForCreate(userId, dto.getPlatUserCouponId(), goodsTotal, summary);
         IntegralDeduction integralDeduction = calculateIntegralDeduction(userId, Boolean.TRUE.equals(dto.getIsUseIntegral()),
@@ -318,6 +333,9 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
 
         ShopOrder updateEntity = buildOrderConfirmUpdate(order.getId(), address, couponResult, integralDeduction, payPrice);
         persistOrderConfirmAndCoupon(order, updateEntity, userId, couponResult.getUsedCouponUserId());
+        if (!customizationRecords.isEmpty()) {
+            shopOrderCustomizationService.createPendingRecords(order, customizationRecords);
+        }
 
         initializeOrderPaymentCountdown(order);
         if (resolveOrderType(order) == ORDER_TYPE_FLASH) {
@@ -380,13 +398,16 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
     @Override
     public PageResult<ShopOrderVO> page(ShopOrderDTO.ListQuery dto) {
         ShopOrderDTO.ListQuery query = dto == null ? new ShopOrderDTO.ListQuery() : dto;
+        PageResult<ShopOrderVO> pageResult;
         try {
             PageUtils.toPage(query);
             List<ShopOrderVO> rows = mapper.selectAdminOrderList(query);
-            return PageUtils.getPageResult(rows);
+            pageResult = PageUtils.getPageResult(rows);
         } finally {
             PageHelper.clearPage();
         }
+        enrichAdminOrderList(pageResult.getRows());
+        return pageResult;
     }
 
     @Override
@@ -400,8 +421,31 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         ShopOrderDTO.FrontList query = dto == null ? new ShopOrderDTO.FrontList() : dto;
 
         List<ShopOrder> orderList = mapper.selectActiveListByUid(userId);
+        if (orderList == null || orderList.isEmpty()) {
+            return sliceFrontOrderPage(Collections.emptyList(), query.getPage(), query.getLimit());
+        }
+        Map<Long, Long> remainingSecondsByOrderId = new HashMap<>(orderList.size());
+        List<Long> orderIds = new ArrayList<>(orderList.size());
+        for (ShopOrder order : orderList) {
+            if (order == null) {
+                continue;
+            }
+            long remainingSeconds = refreshFrontOrderPaymentState(order);
+            if (order.getId() != null) {
+                remainingSecondsByOrderId.put(order.getId(), remainingSeconds);
+                orderIds.add(order.getId());
+            }
+        }
+        Map<Long, OrderCustomizationSummary> summaryMap = orderIds.isEmpty()
+                ? Collections.emptyMap()
+                : safeSummarizeByOrderIds(orderIds);
+
         List<ShopFrontOrderVO> rows = orderList.stream()
-                .map(this::assembleFrontOrderSummary)
+                .filter(Objects::nonNull)
+                .map(order -> assembleFrontOrderSummary(
+                        order,
+                        order.getId() == null ? 0L : remainingSecondsByOrderId.getOrDefault(order.getId(), 0L),
+                        safeSummary(order.getId() == null ? null : summaryMap.get(order.getId()))))
                 .filter(Objects::nonNull)
                 .filter(item -> matchesFrontOrderTab(item, query.getTab()))
                 .filter(item -> matchesFrontOrderKeyword(item, query.getKeyword()))
@@ -421,11 +465,14 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         CommonResponseEnum.INVALID.message("订单号不能为空").assertTrue(orderNo == null || orderNo.isBlank());
 
         ShopOrder order = requireFrontOrder(orderNo, userId);
-        refreshFrontOrderPaymentState(order);
+        long remainingSeconds = refreshFrontOrderPaymentState(order);
 
-        ShopFrontOrderVO summary = assembleFrontOrderSummary(order);
+        OrderCustomizationSummary customSummary = safeSummary(
+                order.getId() == null ? null : shopOrderCustomizationService.summarizeOrder(order.getId()));
+        ShopFrontOrderVO summary = assembleFrontOrderSummary(order, remainingSeconds, customSummary);
         List<ShopOrderStatusVO> orderStatusList = loadOrderStatusTimeline(order.getId(), true);
-        return assembleFrontOrderDetailVO(order, summary, orderStatusList);
+        List<ShopOrderCustomizationVO> customizationList = safeListByOrderId(order.getId());
+        return assembleFrontOrderDetailVO(order, summary, orderStatusList, customizationList);
     }
 
     @Override
@@ -536,7 +583,11 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
     public ShopOrderVO detail(Object id) {
         ShopOrder shopOrder = getById((Serializable) id);
         CommonResponseEnum.INVALID_ID.assertNull(shopOrder);
-        return BeanCopyUtils.copy(shopOrder, ShopOrderVO.class);
+        ShopOrderVO vo = BeanCopyUtils.copy(shopOrder, ShopOrderVO.class);
+        if (vo != null) {
+            enrichAdminOrderList(Collections.singletonList(vo));
+        }
+        return vo;
     }
 
     @Override
@@ -549,7 +600,8 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
 
         List<ShopProductCartAndSkuVO> cartRows = fetchOrderCartRows(parseOrderCartIdsQuietly(order.getCartIds()));
         List<ShopOrderStatusVO> orderStatusList = loadOrderStatusTimeline(order.getId(), false);
-        return assembleAdminOrderDetailVO(order, cartRows, orderStatusList);
+        List<ShopOrderCustomizationVO> customizationList = safeListByOrderId(order.getId());
+        return assembleAdminOrderDetailVO(order, cartRows, orderStatusList, customizationList);
     }
 
     @Override
@@ -566,7 +618,14 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         CommonResponseEnum.INVALID.message("订单未支付，不允许发货")
                 .assertTrue(order.getPaid() == null || order.getPaid() != 1);
         CommonResponseEnum.INVALID.message("当前订单状态不允许发货")
-                .assertTrue(order.getStatus() == null || order.getStatus() != 0);
+                .assertTrue(order.getStatus() == null || order.getStatus() != ORDER_STATUS_PENDING_SHIPMENT);
+
+        OrderCustomizationSummary customSummary = safeSummary(
+                order.getId() == null ? null : shopOrderCustomizationService.summarizeOrder(order.getId()));
+        CommonResponseEnum.INVALID
+                .message("当前订单包含未制作完成的客制化商品，请先在定制订单管理中完成审核与制作后再发货")
+                .assertTrue(Boolean.TRUE.equals(customSummary.getHasCustomization())
+                        && !Boolean.TRUE.equals(customSummary.getAllCompleted()));
 
         ShopExpressTemplate expressTemplate = shopExpressTemplateMapper.selectActiveById(dto.getExpressTemplateId());
         CommonResponseEnum.INVALID.message("快递模板不存在").assertNull(expressTemplate);
@@ -587,6 +646,7 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
                                                           ShopFlashSale flashSale) {
         ShopProductAttrValue latestSku = shopProductAttrValueService.getById(dto.getSkuId());
         CommonResponseEnum.INVALID.message("商品规格不存在").assertNull(latestSku);
+        assertSkuNotCustomizableForFlashSale(latestSku);
         int skuStock = latestSku.getStock() == null ? 0 : latestSku.getStock();
         CommonResponseEnum.INVALID.message("秒杀商品库存不足").assertTrue(skuStock < cartNum);
 
@@ -985,11 +1045,12 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         return vo;
     }
 
-    private ShopFrontOrderVO assembleFrontOrderSummary(ShopOrder order) {
+    private ShopFrontOrderVO assembleFrontOrderSummary(ShopOrder order,
+                                                     long remainingSeconds,
+                                                     OrderCustomizationSummary customSummary) {
         if (order == null) {
             return null;
         }
-        long remainingSeconds = refreshFrontOrderPaymentState(order);
         List<ShopProductCartAndSkuVO> cartRows = fetchOrderCartRows(parseOrderCartIdsQuietly(order.getCartIds()));
         List<ShopFrontOrderProductVO> productList = cartRows.stream().map(this::toFrontOrderProduct).collect(Collectors.toList());
         ShopOrderAfterSale afterSale = findOrderAfterSale(order.getId());
@@ -1018,13 +1079,15 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         vo.setAfterSaleId(afterSale == null ? null : afterSale.getId());
         vo.setAfterSaleStatus(afterSale == null ? null : afterSale.getStatus());
         vo.setAfterSaleStatusText(resolveAfterSaleStatusText(afterSale));
+        applyCustomizationSummaryToFrontOrder(vo, customSummary);
         vo.setOrderInfoList(productList);
         return vo;
     }
 
     private ShopFrontOrderDetailVO assembleFrontOrderDetailVO(ShopOrder order,
                                                             ShopFrontOrderVO summary,
-                                                            List<ShopOrderStatusVO> orderStatusList) {
+                                                            List<ShopOrderStatusVO> orderStatusList,
+                                                            List<ShopOrderCustomizationVO> customizationList) {
         ShopFrontOrderDetailVO detail = new ShopFrontOrderDetailVO();
         BeanCopyUtils.copy(summary, detail);
         detail.setRealName(order.getRealName());
@@ -1040,12 +1103,14 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
             }
         }
         detail.setOrderStatusList(orderStatusList);
+        detail.setCustomizationList(customizationList);
         return detail;
     }
 
     private ShopOrderAdminDetailVO assembleAdminOrderDetailVO(ShopOrder order,
                                                             List<ShopProductCartAndSkuVO> cartRows,
-                                                            List<ShopOrderStatusVO> orderStatusList) {
+                                                            List<ShopOrderStatusVO> orderStatusList,
+                                                            List<ShopOrderCustomizationVO> customizationList) {
         String payPriceText = order.getPayPrice() == null
                 ? (order.getTotalPrice() == null ? "0" : order.getTotalPrice().toPlainString())
                 : order.getPayPrice().toPlainString();
@@ -1065,6 +1130,7 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         vo.setOrderInfoList(cartRows);
         vo.setPlatCouponUserList(Collections.emptyList());
         vo.setOrderStatusList(orderStatusList);
+        vo.setCustomizationList(customizationList);
         vo.setDeliveryId(order.getDeliveryId());
         vo.setExpressNo(order.getExpressNo());
         if (order.getDeliveryId() != null) {
@@ -1259,6 +1325,8 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         orderUpdate.setPayType(payType);
         boolean orderUpdated = updateById(orderUpdate);
         CommonResponseEnum.INVALID.message("订单支付状态更新失败，请重试").assertTrue(!orderUpdated);
+
+        shopOrderCustomizationService.activateByOrderId(order.getId());
 
         clearOrderPaymentCountdown(order.getOrderId());
         order.setStatus(ShopOrderStatusEnum.PAID.getCode());
@@ -1617,6 +1685,7 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         if (affectRows > 0) {
             order.setPaid(ORDER_PAID_FAILED);
             order.setStatus(ShopOrderStatusEnum.CANCELLED.getCode());
+            shopOrderCustomizationService.cancelPendingByOrderId(order.getId());
             if (resolveOrderType(order) == ORDER_TYPE_FLASH) {
                 releaseFlashReservedStock(order, ShopOrderStatusConstant.CHANGE_MESSAGE_FLASH_RELEASE);
             } else {
@@ -2198,6 +2267,133 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
     private static void assertFingerprintMatches(String actualFingerprint, String expectedFingerprint) {
         CommonResponseEnum.INVALID.message("幂等键已被其他下单参数占用，请重新确认订单")
                 .assertTrue(actualFingerprint != null && !actualFingerprint.equals(expectedFingerprint));
+    }
+
+    private void assertSkuNotCustomizableForFlashSale(ShopProductAttrValue sku) {
+        CommonResponseEnum.INVALID.message("客制化键盘不支持秒杀抢购，请通过商品详情页常规下单并上传图案")
+                .assertTrue(sku != null && Objects.equals(sku.getIsCustomizable(), 1));
+    }
+
+    private List<ShopOrderCustomization> validateAndBuildCustomizations(ShopOrder order,
+                                                                        long userId,
+                                                                        List<ShopProductCartAndSkuVO> orderInfoList,
+                                                                        List<ShopOrderDTO.CustomizationItem> submittedItems) {
+        Map<Long, ShopProductCartAndSkuVO> customizableRows = new LinkedHashMap<>();
+        Set<Long> preOrderCartIds = new LinkedHashSet<>();
+        if (orderInfoList != null) {
+            for (ShopProductCartAndSkuVO row : orderInfoList) {
+                if (row == null || row.getId() == null) {
+                    continue;
+                }
+                preOrderCartIds.add(row.getId());
+                if (Objects.equals(row.getIsCustomizable(), 1)) {
+                    customizableRows.put(row.getId(), row);
+                }
+            }
+        }
+
+        List<ShopOrderDTO.CustomizationItem> safeSubmitted =
+                submittedItems == null ? Collections.emptyList() : submittedItems;
+        Map<Long, ShopOrderDTO.CustomizationItem> submittedByCartId = new LinkedHashMap<>(safeSubmitted.size());
+        for (ShopOrderDTO.CustomizationItem item : safeSubmitted) {
+            CommonResponseEnum.INVALID.message("定制商品参数不能为空").assertNull(item);
+            CommonResponseEnum.INVALID.message("定制商品购物车ID不能为空").assertNull(item.getCartId());
+            CommonResponseEnum.INVALID.message("存在重复的定制商品配置，cartId=" + item.getCartId())
+                    .assertTrue(submittedByCartId.containsKey(item.getCartId()));
+            CommonResponseEnum.INVALID.message("定制商品不属于当前预订单，cartId=" + item.getCartId())
+                    .assertTrue(!preOrderCartIds.contains(item.getCartId()));
+            CommonResponseEnum.INVALID.message("商品规格不支持客制化，cartId=" + item.getCartId())
+                    .assertTrue(!customizableRows.containsKey(item.getCartId()));
+
+            shopOrderCustomizationService.validateImageUrlAndRemark(item.getCustomImageUrl(), item.getCustomRemark());
+            submittedByCartId.put(item.getCartId(), item);
+        }
+
+        if (customizableRows.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<ShopOrderCustomization> records = new ArrayList<>(customizableRows.size());
+        Long ownerUid = order.getUid() != null ? order.getUid() : userId;
+        for (Map.Entry<Long, ShopProductCartAndSkuVO> entry : customizableRows.entrySet()) {
+            Long cartId = entry.getKey();
+            ShopProductCartAndSkuVO row = entry.getValue();
+            ShopOrderDTO.CustomizationItem item = submittedByCartId.get(cartId);
+            CommonResponseEnum.INVALID.message("请为所有客制化商品上传定制图案").assertNull(item);
+            CommonResponseEnum.INVALID.message("定制商品数据异常，缺少商品或规格信息")
+                    .assertTrue(row.getProductId() == null || row.getSkuId() == null);
+
+            ShopOrderCustomization record = new ShopOrderCustomization();
+            record.setOrderId(order.getId());
+            record.setOrderNo(order.getOrderId());
+            record.setCartId(cartId);
+            record.setUid(ownerUid);
+            record.setProductId(row.getProductId());
+            record.setSkuId(row.getSkuId());
+            record.setProductName(row.getProductName() == null ? "" : row.getProductName());
+            record.setSkuName(row.getSku() == null ? "" : row.getSku());
+            record.setQuantity(row.getCartNum() == null || row.getCartNum() <= 0 ? 1 : row.getCartNum());
+            record.setCustomImageUrl(item.getCustomImageUrl().trim());
+            record.setCustomRemark(item.getCustomRemark());
+            records.add(record);
+        }
+        return records;
+    }
+
+    private void enrichAdminOrderList(List<ShopOrderVO> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        List<Long> orderIds = rows.stream()
+                .filter(Objects::nonNull)
+                .map(ShopOrderVO::getId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toList());
+        Map<Long, OrderCustomizationSummary> summaryMap = orderIds.isEmpty()
+                ? Collections.emptyMap()
+                : safeSummarizeByOrderIds(orderIds);
+
+        for (ShopOrderVO vo : rows) {
+            if (vo == null) {
+                continue;
+            }
+            OrderCustomizationSummary summary = safeSummary(vo.getId() == null ? null : summaryMap.get(vo.getId()));
+            boolean hasCustomization = Boolean.TRUE.equals(summary.getHasCustomization());
+            vo.setHasCustomization(hasCustomization);
+            vo.setCustomizationSummaryStatus(hasCustomization ? summary.getSummaryStatus() : null);
+            vo.setCustomizationSummaryText(hasCustomization ? summary.getSummaryText() : null);
+            boolean paidAndPendingShip = Objects.equals(vo.getPaid(), ORDER_PAID_SUCCESS)
+                    && Objects.equals(vo.getStatus(), ORDER_STATUS_PENDING_SHIPMENT);
+            vo.setCanDeliver(paidAndPendingShip && (!hasCustomization || Boolean.TRUE.equals(summary.getAllCompleted())));
+        }
+    }
+
+    private static void applyCustomizationSummaryToFrontOrder(ShopFrontOrderVO vo, OrderCustomizationSummary customSummary) {
+        OrderCustomizationSummary safeCustom = safeSummary(customSummary);
+        boolean hasCustomization = Boolean.TRUE.equals(safeCustom.getHasCustomization());
+        vo.setHasCustomization(hasCustomization);
+        vo.setCustomizationSummaryStatus(hasCustomization ? safeCustom.getSummaryStatus() : null);
+        vo.setCustomizationSummaryText(hasCustomization ? safeCustom.getSummaryText() : null);
+    }
+
+    private Map<Long, OrderCustomizationSummary> safeSummarizeByOrderIds(Collection<Long> orderIds) {
+        if (orderIds == null || orderIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, OrderCustomizationSummary> summaryMap = shopOrderCustomizationService.summarizeByOrderIds(orderIds);
+        return summaryMap == null ? Collections.emptyMap() : summaryMap;
+    }
+
+    private List<ShopOrderCustomizationVO> safeListByOrderId(Long orderId) {
+        if (orderId == null) {
+            return Collections.emptyList();
+        }
+        List<ShopOrderCustomizationVO> list = shopOrderCustomizationService.listByOrderId(orderId);
+        return list == null ? Collections.emptyList() : list;
+    }
+
+    private static OrderCustomizationSummary safeSummary(OrderCustomizationSummary summary) {
+        return summary == null ? OrderCustomizationSummary.empty() : summary;
     }
 
     @Data

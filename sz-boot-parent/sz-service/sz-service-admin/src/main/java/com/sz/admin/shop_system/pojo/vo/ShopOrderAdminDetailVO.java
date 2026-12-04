@@ -23,4 +23,7 @@ public class ShopOrderAdminDetailVO extends ShopPreOrderVO {
 
     @Schema(description = "快递公司名称")
     private String expressName;
+
+    @Schema(description = "客制化定制列表")
+    private List<ShopOrderCustomizationVO> customizationList;
 }

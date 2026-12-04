@@ -73,6 +73,15 @@ public class ShopFrontOrderVO {
     @Schema(description = "售后状态文案")
     private String afterSaleStatusText;
 
+    @Schema(description = "是否包含客制化商品")
+    private Boolean hasCustomization;
+
+    @Schema(description = "客制化聚合状态")
+    private Integer customizationSummaryStatus;
+
+    @Schema(description = "客制化聚合状态文案")
+    private String customizationSummaryText;
+
     @Schema(description = "订单商品列表")
     private List<ShopFrontOrderProductVO> orderInfoList;
 }
