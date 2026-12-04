@@ -1,19 +1,24 @@
 from dataclasses import dataclass
 import hmac
 import re
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, status
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.orchestrator import init_customer_agent
 from app.core.config import settings
 from app.infra.database import get_session
 from app.infra.redis_client import get_redis_from_request
-from app.modules.chat.schema import ChatRequest, ChatResumeRequest
+from app.modules.chat.schema import (
+    ChatMessageInput,
+    ChatRequest,
+    ChatResumeInput,
+    ChatResumeRequest,
+)
 from app.modules.chat.service import ChatService, NoPendingInterrupt
 from app.modules.chat_thread.exceptions import ChatThreadNotFound
 from app.modules.chat_thread.models import ChatThread
@@ -105,19 +110,12 @@ class CreateSessionBody(BaseModel):
     title: str | None = None
 
 
-class ClientChatBody(BaseModel):
+class ClientChatBody(ChatMessageInput):
     """兼容旧版客户端发起流式对话的请求体。"""
 
-    message: str = Field(min_length=1)
-    force_ticket: bool = False
 
-
-class ClientResumeBody(BaseModel):
+class ClientResumeBody(ChatResumeInput):
     """客户端恢复下单确认中断的请求体。"""
-
-    action: Literal["confirm", "cancel"]
-    address_id: int | str | None = None
-    reason: str | None = None
 
 
 def _to_cs_session(thread: ChatThread, *, has_pending_interrupt: bool = False) -> dict:
@@ -259,6 +257,7 @@ async def list_session_messages_compat(
                 "session_id": str(session_id),
                 "role": msg.role,
                 "content": msg.content,
+                "image_urls": list(msg.image_urls),
                 "intent": None,
                 "cards": [],
                 "citations": [],
@@ -316,6 +315,7 @@ async def chat_stream_compat(
             ChatRequest(
                 thread_id=session_id,
                 message=payload.message,
+                image_urls=payload.image_urls,
                 force_ticket=payload.force_ticket,
             ),
         ):
@@ -339,6 +339,7 @@ async def chat_stream_compat(
         actor.guest_id,
         session_id,
         payload.message,
+        image_urls=payload.image_urls,
         force_ticket=payload.force_ticket,
         message_id=message_id,
     ):
@@ -377,6 +378,8 @@ async def resume_stream_compat(
             action=payload.action,
             address_id=payload.address_id,
             reason=payload.reason,
+            custom_image_url=payload.custom_image_url,
+            custom_remark=payload.custom_remark,
         ),
     ):
         if sse.event == "message":

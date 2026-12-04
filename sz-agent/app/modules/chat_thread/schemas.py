@@ -33,6 +33,7 @@ class ChatMessageResponse(BaseModel):
 
     role: Literal["user", "assistant"]
     content: str
+    image_urls: list[str] = Field(default_factory=list)
 
 
 class ChatHistoryResponse(BaseModel):

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 Intent = Literal[
     "chitchat",
     "recommend_order",
+    "custom_keycap_order",
     "after_sales",
     "human_handoff",
     "fallback",
@@ -31,4 +32,5 @@ class CustomerAgentState(MessagesState):
     force_ticket: NotRequired[bool]
     pending_order_draft: NotRequired[dict[str, Any] | None]
     order_resume_payload: NotRequired[dict[str, Any] | None]
+    uploaded_custom_images: NotRequired[list[str]]
     turn_cards: NotRequired[list[dict[str, Any]]]

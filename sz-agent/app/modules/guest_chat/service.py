@@ -79,6 +79,9 @@ class GuestChatService:
                 "session_id": sid,
                 "role": str(item.get("role") or "assistant"),
                 "content": str(item.get("content") or ""),
+                "image_urls": list(item.get("image_urls") or [])
+                if isinstance(item.get("image_urls"), list)
+                else [],
                 "intent": item.get("intent"),
                 "cards": list(item.get("cards") or []) if isinstance(item.get("cards"), list) else [],
                 "citations": [],
@@ -100,11 +103,60 @@ class GuestChatService:
         session_id: UUID,
         message: str,
         *,
+        image_urls: list[str] | None = None,
         force_ticket: bool = False,
         message_id: str | None = None,
     ):
         """基于 Redis 历史记录流式运行访客无状态客服图，并回写最新对话与刷新 TTL。"""
         record = await self.store.get_session(guest_id, session_id)
+
+        clean_images = [
+            url.strip() for url in (image_urls or []) if isinstance(url, str) and url.strip()
+        ]
+        if clean_images:
+            login_text = (
+                "当前为访客模式，上传定制图案和键帽客制化下单需要绑定您的商城账号。"
+                "请先登录商城账号后再上传图案或发起定制下单～"
+            )
+            login_card = {
+                "card_type": "login_required",
+                "payload": {
+                    "redirect_url": "/login",
+                    "title": "登录后解锁图片定制与下单",
+                    "message": "当前为访客模式，登录商城账号后即可上传定制图案、使用客服代下单及查询个人订单。",
+                    "button_text": "立即登录",
+                },
+            }
+            now_iso = datetime.now(timezone.utc).isoformat()
+            stored_messages = list(record.get("messages") or [])
+            stored_messages.append(
+                {
+                    "id": str(uuid4()),
+                    "role": "user",
+                    "content": message,
+                    "image_urls": [],
+                    "cards": [],
+                    "created_at": now_iso,
+                }
+            )
+            stored_messages.append(
+                {
+                    "id": message_id or str(uuid4()),
+                    "role": "assistant",
+                    "content": login_text,
+                    "image_urls": [],
+                    "intent": "custom_keycap_order",
+                    "cards": [login_card],
+                    "created_at": now_iso,
+                }
+            )
+            record["messages"] = stored_messages
+            await self.store.save_session(guest_id, record)
+
+            yield ServerSentEvent(data=login_text, event="message")
+            yield ServerSentEvent(data=login_card, event="card")
+            yield ServerSentEvent(data="END", event="done")
+            return
 
         if record.get("title") == "新会话":
             stripped = message.strip()
@@ -197,6 +249,7 @@ class GuestChatService:
                 "id": str(uuid4()),
                 "role": "user",
                 "content": message,
+                "image_urls": [],
                 "cards": [],
                 "created_at": now_iso,
             }

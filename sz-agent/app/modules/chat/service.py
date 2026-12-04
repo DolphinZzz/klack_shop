@@ -81,6 +81,21 @@ def extract_pending_interrupt(snapshot: Any, session_id: UUID) -> dict[str, Any]
     return None
 
 
+def _merge_unique_urls(existing: Any, new_urls: list[str]) -> list[str]:
+    """按原始上传顺序合并并去重历史与本轮图片 URL。"""
+    merged: list[str] = []
+    seen: set[str] = set()
+    candidates = [*(existing if isinstance(existing, list) else []), *new_urls]
+    for raw in candidates:
+        if not isinstance(raw, str):
+            continue
+        cleaned = raw.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            merged.append(cleaned)
+    return merged
+
+
 class ChatService:
     """基于 LangGraph astream_events(v3) 实现 SSE 流式对话、卡片与中断恢复的核心服务。"""
 
@@ -142,13 +157,35 @@ class ChatService:
                 config,
             )
 
-        # 3. 组装本轮用户消息并流式执行主图
-        _input = {
-            "messages": [HumanMessage(content=request.message)],
+        # 3. 读取历史上传图片并合并去重，组装本轮用户消息后流式执行主图
+        snapshot_before = await self._aget_snapshot(config)
+        snapshot_values = getattr(snapshot_before, "values", None) or {}
+        merged_images = _merge_unique_urls(
+            snapshot_values.get("uploaded_custom_images"),
+            request.image_urls,
+        )
+
+        effective_text = (
+            request.message if request.message.strip() else "我已上传定制图案，请帮我确认"
+        )
+        human_message = (
+            HumanMessage(
+                content=effective_text,
+                additional_kwargs={"image_urls": list(request.image_urls)},
+            )
+            if request.image_urls
+            else HumanMessage(content=effective_text)
+        )
+
+        _input: dict[str, Any] = {
+            "messages": [human_message],
             "user_id": user_id,
             "force_ticket": request.force_ticket,
             "turn_cards": [],
         }
+        if merged_images:
+            _input["uploaded_custom_images"] = merged_images
+
         stream = await self.agent.astream_events(_input, config, version="v3")
         async for sse in self._iter_stream_events(stream):
             yield sse
@@ -186,6 +223,8 @@ class ChatService:
             "action": request.action,
             "address_id": request.address_id,
             "reason": request.reason,
+            "custom_image_url": request.custom_image_url,
+            "custom_remark": request.custom_remark,
         }
         stream = await self.agent.astream_events(
             Command(resume=resume_payload),

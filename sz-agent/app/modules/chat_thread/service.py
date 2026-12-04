@@ -19,6 +19,19 @@ def _message_text(message: HumanMessage | AIMessage) -> str:
     return content if isinstance(content, str) else ""
 
 
+def _message_image_urls(message: HumanMessage | AIMessage) -> list[str]:
+    """提取用户消息附带的定制图案 URL 列表。"""
+    if not isinstance(message, HumanMessage):
+        return []
+    kwargs = getattr(message, "additional_kwargs", None)
+    if not isinstance(kwargs, dict):
+        return []
+    raw_urls = kwargs.get("image_urls")
+    if not isinstance(raw_urls, list):
+        return []
+    return [str(item).strip() for item in raw_urls if isinstance(item, str) and item.strip()]
+
+
 class ChatThreadService:
     """会话管理与基于 Checkpointer 读取历史消息的业务服务。"""
 
@@ -84,7 +97,14 @@ class ChatThreadService:
                 continue
 
             text = _message_text(message)
-            if text:
-                messages.append(ChatMessageResponse(role=role, content=text))
+            image_urls = _message_image_urls(message)
+            if text or image_urls:
+                messages.append(
+                    ChatMessageResponse(
+                        role=role,
+                        content=text,
+                        image_urls=image_urls,
+                    )
+                )
 
         return ChatHistoryResponse(thread_id=thread_id, messages=messages)
