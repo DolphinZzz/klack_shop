@@ -64,6 +64,9 @@ public class ShopProductAttrValueVO implements Serializable {
     @Schema(description = "是否默认")
     private Boolean isDefault;
 
+    @Schema(description = "是否支持客制化图案：0-否，1-是")
+    private Integer isCustomizable;
+
     @Schema(description = "json属性名-值组合")
     private String attrValue;
 }

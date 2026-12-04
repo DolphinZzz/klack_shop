@@ -18,11 +18,12 @@
         <result column="is_del" property="isDel"/>
         <result column="version" property="version"/>
         <result column="is_default" property="isDefault"/>
+        <result column="is_customizable" property="isCustomizable"/>
     </resultMap>
 
     <!-- 通用查询结果列 -->
     <sql id="Base_Column_List">
-        id, product_id, sku, stock, price, flash_price, image, cost, bar_code, ot_price, weight, volume, is_del, version, is_default
+        id, product_id, sku, stock, price, flash_price, image, cost, bar_code, ot_price, weight, volume, is_del, version, is_default, is_customizable
     </sql>
 
     <select id="selectActiveByProductId" resultMap="BaseResultMap">

@@ -273,6 +273,7 @@ public class ShopProductServiceImpl extends ServiceImpl<ShopProductMapper, ShopP
             value.setProductId(productId);
             value.setSku(String.join(",", v.getAttrArr()));
             value.setIsDefault(Boolean.TRUE.equals(v.getIsDefault()) ? 1 : 0);
+            value.setIsCustomizable(Boolean.TRUE.equals(v.getIsCustomizable()) ? 1 : 0);
             value.setIsDel(0);
             value.setVersion(0);
             values.add(value);
@@ -329,6 +330,7 @@ public class ShopProductServiceImpl extends ServiceImpl<ShopProductMapper, ShopP
         HashMap<String, Object> skuMap = new HashMap<>();
         for (ShopProductAttrValue productAttrValue : productAttrValueList) {
             ShopProductAttrValueVO productAttrValueVo = BeanCopyUtils.copy(productAttrValue, ShopProductAttrValueVO.class);
+            productAttrValueVo.setIsCustomizable(defaultCustomizableFlag(productAttrValue.getIsCustomizable()));
             skuMap.put(productAttrValue.getSku(), productAttrValueVo);
         }
         productDetailResponse.setProductValue(skuMap);
@@ -365,6 +367,7 @@ public class ShopProductServiceImpl extends ServiceImpl<ShopProductMapper, ShopP
         List<ShopProductAttrValueVO> result = new ArrayList<>(attrValueList.size());
         for (ShopProductAttrValue attrValue : attrValueList) {
             ShopProductAttrValueVO attrValueVO = BeanCopyUtils.copy(attrValue, ShopProductAttrValueVO.class);
+            attrValueVO.setIsCustomizable(defaultCustomizableFlag(attrValue.getIsCustomizable()));
 
             String sku = attrValue.getSku();
             String[] skuValues = sku == null ? new String[0] : sku.split(",");
@@ -469,6 +472,10 @@ public class ShopProductServiceImpl extends ServiceImpl<ShopProductMapper, ShopP
         if (product.getPostage() == null || product.getPostage().compareTo(BigDecimal.ZERO) < 0) {
             product.setPostage(BigDecimal.ZERO);
         }
+    }
+
+    private static Integer defaultCustomizableFlag(Integer isCustomizable) {
+        return isCustomizable != null && isCustomizable == 1 ? 1 : 0;
     }
 
     private static BigDecimal resolveGiveIntegralByPrice(BigDecimal price) {

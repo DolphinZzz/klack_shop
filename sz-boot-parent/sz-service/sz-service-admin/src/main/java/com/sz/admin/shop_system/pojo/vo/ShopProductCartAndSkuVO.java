@@ -37,4 +37,7 @@ public class ShopProductCartAndSkuVO extends ShopProductCart {
     @Schema(description = "赠送积分")
     private BigDecimal giveIntegral;
 
+    @Schema(description = "是否支持客制化图案：0-否，1-是")
+    private Integer isCustomizable;
+
 }

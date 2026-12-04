@@ -58,6 +58,14 @@ public class SerialNumberGenerator {
     }
 
     /**
+     * 生成键帽定制单号
+     * 示例: DZ20261204152301000100000112
+     */
+    public static String generateCustomNo() {
+        return generateSerialNumber("DZ");
+    }
+
+    /**
      * 通用序列号生成方法
      * @param prefix 前缀(如ORDER, TRANS等)
      */

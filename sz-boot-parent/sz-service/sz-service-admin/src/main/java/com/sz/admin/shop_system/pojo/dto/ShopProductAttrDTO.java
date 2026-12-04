@@ -158,6 +158,9 @@ public class ShopProductAttrDTO {
         @Schema(description = "是否默认")
         private Boolean isDefault;
 
+        @Schema(description = "是否支持客制化图案")
+        private Boolean isCustomizable;
+
 
     }
 }

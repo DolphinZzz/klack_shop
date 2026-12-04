@@ -25,6 +25,11 @@ public final class ShopOrderStatusConstant {
     public static final String CHANGE_TYPE_AFTER_SALE_REJECT = "after_sale_reject";
     public static final String CHANGE_TYPE_AFTER_SALE_RETURN = "after_sale_return";
     public static final String CHANGE_TYPE_AFTER_SALE_REFUND = "after_sale_refund";
+    public static final String CHANGE_TYPE_CUSTOM_SUBMIT = "custom_submit";
+    public static final String CHANGE_TYPE_CUSTOM_REUPLOAD = "custom_reupload";
+    public static final String CHANGE_TYPE_CUSTOM_APPROVE = "custom_approve";
+    public static final String CHANGE_TYPE_CUSTOM_REJECT = "custom_reject";
+    public static final String CHANGE_TYPE_CUSTOM_COMPLETE = "custom_complete";
 
     public static final String CHANGE_MESSAGE_CREATE_ORDER = "订单生成";
     public static final String CHANGE_MESSAGE_PAY_SUCCESS = "用户付款成功";
@@ -43,4 +48,9 @@ public final class ShopOrderStatusConstant {
     public static final String CHANGE_MESSAGE_AFTER_SALE_REJECT = "商家已拒绝售后申请";
     public static final String CHANGE_MESSAGE_AFTER_SALE_RETURN = "用户已寄回退货商品";
     public static final String CHANGE_MESSAGE_AFTER_SALE_REFUND = "售后退款完成";
+    public static final String CHANGE_MESSAGE_CUSTOM_SUBMIT = "已提交客制化键帽图案，等待支付后确认";
+    public static final String CHANGE_MESSAGE_CUSTOM_REUPLOAD = "用户已重新上传客制化图案，等待审核";
+    public static final String CHANGE_MESSAGE_CUSTOM_APPROVE = "客制化图案审核通过，已派发厂家：%s";
+    public static final String CHANGE_MESSAGE_CUSTOM_REJECT = "客制化图案审核驳回，原因：%s";
+    public static final String CHANGE_MESSAGE_CUSTOM_COMPLETE = "定制厂家已完成制作，订单可安排发货";
 }
