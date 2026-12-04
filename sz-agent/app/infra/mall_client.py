@@ -177,6 +177,18 @@ class MallInternalClient:
         data = await self._request("GET", "/internal/agent/products/search", params=params)
         return list(data) if isinstance(data, list) else []
 
+    async def list_customizable_products(
+        self,
+        keyword: str | None = None,
+        limit: int = 6,
+    ) -> list[dict[str, Any]]:
+        """查询含支持键帽图案客制化 SKU 的在售商品列表。"""
+        params: dict[str, Any] = {"limit": _require_positive_int(limit, "limit")}
+        if keyword is not None and keyword.strip():
+            params["keyword"] = keyword.strip()
+        data = await self._request("GET", "/internal/agent/products/customizable", params=params)
+        return list(data) if isinstance(data, list) else []
+
     async def get_product_detail(self, product_id: int) -> dict[str, Any]:
         """获取商品详情、秒杀状态及全量 SKU 列表。"""
         pid = _require_positive_int(product_id, "product_id")
@@ -197,8 +209,10 @@ class MallInternalClient:
         quantity: int,
         address_id: int,
         idempotency_key: str,
+        custom_image_url: str | None = None,
+        custom_remark: str | None = None,
     ) -> dict[str, Any]:
-        """在人工确认后为指定用户幂等创建待支付订单。"""
+        """在人工确认后为指定用户幂等创建待支付订单（支持客制化图案与备注）。"""
         uid = _require_positive_int(user_id, "user_id")
         pid = _require_positive_int(product_id, "product_id")
         sid = _require_positive_int(sku_id, "sku_id")
@@ -207,13 +221,18 @@ class MallInternalClient:
         if not isinstance(idempotency_key, str) or not idempotency_key.strip():
             raise MallClientError("幂等键不能为空", code="INVALID_PARAM")
 
-        body = {
+        body: dict[str, Any] = {
             "productId": pid,
             "skuId": sid,
             "quantity": qty,
             "addressId": aid,
             "idempotencyKey": idempotency_key.strip(),
         }
+        if custom_image_url is not None and custom_image_url.strip():
+            body["customImageUrl"] = custom_image_url.strip()
+        if custom_remark is not None and custom_remark.strip():
+            body["customRemark"] = custom_remark.strip()
+
         data = await self._request(
             "POST",
             f"/internal/agent/users/{uid}/orders/direct-create",

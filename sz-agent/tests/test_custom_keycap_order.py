@@ -1,0 +1,695 @@
+from __future__ import annotations
+
+import json
+import re
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import Command
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+import app.modules.chat_thread.models  # noqa: F401
+import app.rag.models  # noqa: F401
+from app.agents.custom_keycap_order import init_custom_keycap_order_agent
+from app.agents.intent_router import router as global_router
+from app.agents.orchestrator import init_customer_agent, route_node
+from app.agents.schemas import RouteResult
+from app.agents.shopping_tools import (
+    CUSTOM_ORDER_TOOLS,
+    GUEST_CUSTOM_ORDER_TOOLS,
+    get_product_detail_and_skus,
+    list_customizable_products,
+    prepare_custom_order_draft,
+    prepare_order_draft,
+)
+from app.common.models import Base
+from app.core.config import settings
+from app.infra.database import get_session
+from app.infra.mall_client import MallInternalClient
+from app.main import app as fastapi_app
+
+
+def _parse_sse_json_frames(raw_text: str) -> list[tuple[str, object]]:
+    frames: list[tuple[str, object]] = []
+    for block in re.split(r"\r?\n\r?\n", raw_text.strip()):
+        if not block.strip():
+            continue
+        ev_name = "message"
+        data_lines: list[str] = []
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                ev_name = line.split(":", 1)[1].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line.split(":", 1)[1].strip())
+        if data_lines:
+            raw_data = "\n".join(data_lines)
+            try:
+                parsed: object = json.loads(raw_data)
+            except json.JSONDecodeError:
+                parsed = raw_data
+            frames.append((ev_name, parsed))
+    return frames
+
+
+@pytest.mark.asyncio
+async def test_mall_client_list_customizable_and_direct_create_custom_fields():
+    """验证 MallInternalClient 支持查询可定制商品列表及在 direct_create_order 透传定制图案与备注。"""
+    captured: list[tuple[str, str, dict | None, dict | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        captured.append((request.method, request.url.path, dict(request.url.params), body))
+        if request.url.path == "/api/internal/agent/products/customizable":
+            return httpx.Response(
+                200,
+                json={
+                    "code": "0000",
+                    "message": "OK",
+                    "data": [{"id": 201, "productName": "KlackCraft K80", "hasCustomizableSku": 1}],
+                },
+            )
+        if request.url.path == "/api/internal/agent/users/1001/orders/direct-create":
+            return httpx.Response(
+                200,
+                json={
+                    "code": "0000",
+                    "message": "OK",
+                    "data": {"orderNo": "KC202612040001", "payPrice": 799.00, "remainingSeconds": 1800},
+                },
+            )
+        return httpx.Response(404, json={"code": "404", "message": "not found"})
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(base_url="http://127.0.0.1:9991/api", transport=transport) as http_client:
+        client = MallInternalClient(
+            base_url="http://127.0.0.1:9991/api",
+            internal_secret="test-secret",
+            client=http_client,
+        )
+
+        items = await client.list_customizable_products(keyword="K80", limit=4)
+        assert len(items) == 1
+        assert items[0]["id"] == 201
+        assert captured[0][0] == "GET"
+        assert captured[0][1] == "/api/internal/agent/products/customizable"
+        assert captured[0][2] == {"limit": "4", "keyword": "K80"}
+
+        order_res = await client.direct_create_order(
+            user_id=1001,
+            product_id=201,
+            sku_id=3001,
+            quantity=1,
+            address_id=501,
+            idempotency_key="idem-custom-1",
+            custom_image_url="/oss/custom_keycap/dragon.png",
+            custom_remark="空格键居中印刷",
+        )
+        assert order_res["orderNo"] == "KC202612040001"
+        assert captured[1][3] == {
+            "productId": 201,
+            "skuId": 3001,
+            "quantity": 1,
+            "addressId": 501,
+            "idempotencyKey": "idem-custom-1",
+            "customImageUrl": "/oss/custom_keycap/dragon.png",
+            "customRemark": "空格键居中印刷",
+        }
+
+
+@pytest.mark.asyncio
+async def test_shopping_tools_custom_fields_and_prepare_draft_guards():
+    """验证定制工具集合、user_id 隐藏、camelCase 归一化、prepare_custom_order_draft 与 prepare_order_draft 互斥守卫。"""
+    assert [t.name for t in CUSTOM_ORDER_TOOLS] == [
+        "list_customizable_products",
+        "get_product_detail_and_skus",
+        "list_user_addresses",
+        "prepare_custom_order_draft",
+    ]
+    assert [t.name for t in GUEST_CUSTOM_ORDER_TOOLS] == [
+        "list_customizable_products",
+        "get_product_detail_and_skus",
+    ]
+    for tool_obj in (*CUSTOM_ORDER_TOOLS, *GUEST_CUSTOM_ORDER_TOOLS):
+        assert "user_id" not in tool_obj.args
+
+    product_detail = {
+        "id": 201,
+        "productName": "KlackCraft K80 客制化键盘",
+        "productInfo": "支持全键键帽图案定制",
+        "image": "https://img/k80.png",
+        "cateId": 12,
+        "price": 699.00,
+        "stock": 20,
+        "isShow": 1,
+        "isDel": 0,
+        "isPostage": 1,
+        "postage": 0,
+        "activeFlashSale": False,
+        "hasCustomizableSku": 1,
+        "skus": [
+            {
+                "skuId": 3001,
+                "sku": "电泳白 / 定制键帽版",
+                "price": 799.00,
+                "stock": 5,
+                "isDefault": 1,
+                "isCustomizable": 1,
+            },
+            {
+                "skuId": 3002,
+                "sku": "阳极黑 / 普通现货版",
+                "price": 699.00,
+                "stock": 8,
+                "isDefault": 0,
+                "isCustomizable": 0,
+            },
+        ],
+    }
+    addresses = [
+        {
+            "id": "1653369465118961669",
+            "realName": "张三",
+            "phone": "13800001111",
+            "fullAddress": "上海市浦东新区张江路1号",
+            "isDefault": 1,
+        }
+    ]
+
+    fake_mall = SimpleNamespace(
+        list_customizable_products=AsyncMock(
+            return_value=[{"id": 201, "productName": "KlackCraft K80 客制化键盘", "hasCustomizableSku": 1}]
+        ),
+        get_product_detail=AsyncMock(return_value=product_detail),
+        list_user_addresses=AsyncMock(return_value=addresses),
+    )
+
+    cfg = {"configurable": {"user_id": 1001}}
+    with patch("app.agents.shopping_tools.get_mall_client", return_value=fake_mall):
+        custom_list = await list_customizable_products.ainvoke({"keyword": "K80", "limit": 6})
+        assert custom_list["ok"] is True
+        assert custom_list["products"][0]["has_customizable_sku"] == 1
+
+        detail = await get_product_detail_and_skus.ainvoke({"product_id": 201})
+        assert detail["ok"] is True
+        assert detail["product"]["has_customizable_sku"] == 1
+        assert detail["product"]["skus"][0]["is_customizable"] == 1
+        assert detail["product"]["skus"][1]["is_customizable"] == 0
+
+        # 1. prepare_custom_order_draft 拒绝普通 SKU (is_customizable=0)
+        non_custom = await prepare_custom_order_draft.ainvoke(
+            {"product_id": 201, "sku_id": 3002, "quantity": 1},
+            config=cfg,
+        )
+        assert non_custom["ok"] is False
+        assert non_custom["reason"] == "sku_not_customizable"
+        assert len(non_custom["customizable_skus"]) == 1
+        assert non_custom["customizable_skus"][0]["sku_id"] == 3001
+
+        # 2. prepare_order_draft (普通下单工具) 拒绝可定制 SKU (is_customizable=1)
+        rejected_regular = await prepare_order_draft.ainvoke(
+            {"product_id": 201, "sku_id": 3001, "quantity": 1},
+            config=cfg,
+        )
+        assert rejected_regular["ok"] is False
+        assert rejected_regular["reason"] == "customizable_sku_requires_image"
+
+        # 3. prepare_custom_order_draft 成功生成定制草稿
+        custom_draft_res = await prepare_custom_order_draft.ainvoke(
+            {
+                "product_id": 201,
+                "sku_id": 3001,
+                "quantity": 1,
+                "custom_remark": "  空格键印小龙图案  ",
+            },
+            config=cfg,
+        )
+        assert custom_draft_res["ok"] is True
+        draft = custom_draft_res["draft"]
+        assert draft["is_customizable"] is True
+        assert draft["custom_image_url"] is None
+        assert draft["custom_remark"] == "空格键印小龙图案"
+        assert draft["address_id"] == "1653369465118961669"
+
+        # 4. 秒杀商品拦截
+        fake_mall.get_product_detail = AsyncMock(return_value={**product_detail, "activeFlashSale": True})
+        flash_res = await prepare_custom_order_draft.ainvoke(
+            {"product_id": 201, "sku_id": 3001, "quantity": 1},
+            config=cfg,
+        )
+        assert flash_res["ok"] is False
+        assert flash_res["reason"] == "active_flash_sale"
+
+        # 5. 无地址返回 no_address
+        fake_mall.get_product_detail = AsyncMock(return_value=product_detail)
+        fake_mall.list_user_addresses = AsyncMock(return_value=[])
+        no_addr = await prepare_custom_order_draft.ainvoke(
+            {"product_id": 201, "sku_id": 3001, "quantity": 1},
+            config=cfg,
+        )
+        assert no_addr["ok"] is False
+        assert no_addr["reason"] == "no_address"
+
+
+def test_route_node_image_context_and_custom_keycap_routing():
+    """Review Focus #4: 验证纯发图直接路由 custom_keycap_order、带图注入上下文及上一轮定制流保护。"""
+    # 1. 纯图片无文字，不调用 fallback，直接路由到 custom_keycap_order
+    with patch.object(
+        global_router,
+        "route",
+        return_value=RouteResult(intent="fallback", reason="无文字信息"),
+    ):
+        cmd_img_only = route_node(
+            {
+                "messages": [
+                    HumanMessage(content="", additional_kwargs={"image_urls": ["/oss/a.png"]})
+                ],
+                "active_workflow": "",
+            }
+        )
+    assert cmd_img_only.goto == "custom_keycap_order"
+    assert cmd_img_only.update["active_workflow"] == "custom_keycap_order"
+
+    # 2. 图文并茂时，router.route 收到的 context 必须包含 [用户本轮上传了 1 张定制图案图片]
+    captured_contexts: list[str] = []
+
+    def fake_route(query: str, context: str) -> RouteResult:
+        captured_contexts.append(context)
+        return RouteResult(intent="fallback", reason="测试降级保护")
+
+    with patch.object(global_router, "route", side_effect=fake_route):
+        cmd_with_text = route_node(
+            {
+                "messages": [
+                    HumanMessage(
+                        content="帮我印在白色 K80 上",
+                        additional_kwargs={"image_urls": ["/oss/a.png"]},
+                    )
+                ],
+                "active_workflow": "",
+            }
+        )
+    assert len(captured_contexts) == 1
+    assert "[用户本轮上传了 1 张定制图案图片]" in captured_contexts[0]
+    assert cmd_with_text.goto == "custom_keycap_order"
+    assert cmd_with_text.update["active_workflow"] == "custom_keycap_order"
+
+    # 3. 带图但明确表达售后退款诉求时，保留 after_sales 路由
+    captured_contexts.clear()
+    with patch.object(
+        global_router,
+        "route",
+        side_effect=lambda _q, ctx: (
+            captured_contexts.append(ctx) or RouteResult(intent="after_sales", reason="明确退款")
+        ),
+    ):
+        cmd_refund_img = route_node(
+            {
+                "messages": [
+                    HumanMessage(
+                        content="收到键盘破损了，我要申请退货退款",
+                        additional_kwargs={"image_urls": ["/oss/broken.png"]},
+                    )
+                ],
+                "active_workflow": "",
+            }
+        )
+    assert "[用户本轮上传了 1 张定制图案图片]" in captured_contexts[0]
+    assert cmd_refund_img.goto == "after_sales"
+
+    # 4. 寒暄文本 + 附带图片，不得被寒暄快路径吞掉图片，应进入 custom_keycap_order
+    cmd_hi_img = route_node(
+        {
+            "messages": [
+                HumanMessage(
+                    content="你好",
+                    additional_kwargs={"image_urls": ["/oss/a.png"]},
+                )
+            ],
+            "active_workflow": "",
+        }
+    )
+    assert cmd_hi_img.goto == "custom_keycap_order"
+
+    # 5. 上一轮为 custom_keycap_order 时，短回复避免被误判为 fallback
+    with patch.object(
+        global_router,
+        "route",
+        return_value=RouteResult(intent="fallback", reason="短句信息不足"),
+    ):
+        cmd_continue = route_node(
+            {
+                "messages": [HumanMessage(content="就选电泳白那款")],
+                "active_workflow": "custom_keycap_order",
+            }
+        )
+    assert cmd_continue.goto == "custom_keycap_order"
+    assert cmd_continue.update["previous_workflow"] == "custom_keycap_order"
+
+
+@pytest.mark.asyncio
+async def test_custom_keycap_order_subgraph_autobind_resume_and_invalid_url_guard(tmp_path):
+    """Review Focus #5: 验证自动注入最新上传图、confirm 覆盖图与备注、以及空/非法 URL 严禁调用建单。"""
+    db_file = tmp_path / "custom_order_e2e.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    session_factory = async_sessionmaker(
+        engine, class_=AsyncSession, expire_on_commit=False, autoflush=False
+    )
+
+    async def override_get_session():
+        async with session_factory() as session:
+            yield session
+
+    draft_template = {
+        "draft_id": "draft-custom-001",
+        "product_id": 201,
+        "product_name": "KlackCraft K80 客制化键盘",
+        "product_image": "https://img/k80.png",
+        "sku_id": 3001,
+        "sku_name": "电泳白 / 定制键帽版",
+        "unit_price": "799.00",
+        "quantity": 1,
+        "freight_price": "0.00",
+        "total_pay_price": "799.00",
+        "address_id": 501,
+        "receiver_name": "张三",
+        "receiver_phone": "13800001111",
+        "receiver_address": "上海市浦东新区张江路1号",
+        "available_addresses": [
+            {
+                "id": 501,
+                "real_name": "张三",
+                "phone": "13800001111",
+                "full_address": "上海市浦东新区张江路1号",
+                "is_default": 1,
+            }
+        ],
+        "is_customizable": True,
+        "custom_image_url": None,
+        "custom_remark": "默认备注",
+    }
+
+    async def _fake_custom_agent(state, config=None):
+        _ = config
+        prior = list(state.get("messages") or [])
+        return {
+            "messages": prior
+            + [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "prepare_custom_order_draft",
+                            "args": {"product_id": 201, "sku_id": 3001},
+                            "id": "tc-custom-1",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                ToolMessage(
+                    name="prepare_custom_order_draft",
+                    tool_call_id="tc-custom-1",
+                    content=json.dumps({"ok": True, "draft": draft_template}, ensure_ascii=False),
+                ),
+                AIMessage(content="已为您生成客制化下单草稿，请在下方确认卡片中核对定制图案并确认创建订单。"),
+            ]
+        }
+
+    fake_mall = SimpleNamespace(
+        direct_create_order=AsyncMock(
+            return_value={
+                "orderNo": "KC202612040088",
+                "totalPrice": 799.00,
+                "freightPrice": 0.00,
+                "payPrice": 799.00,
+                "remainingSeconds": 1800,
+                "paymentUrl": "/order_payment?orderNo=KC202612040088",
+                "paid": 0,
+                "status": 0,
+            }
+        ),
+        list_user_addresses=AsyncMock(return_value=[]),
+    )
+
+    checkpointer = MemorySaver()
+    with (
+        patch(
+            "app.agents.custom_keycap_order.create_agent",
+            return_value=SimpleNamespace(ainvoke=_fake_custom_agent),
+        ),
+        patch("app.agents.custom_keycap_order.get_mall_client", return_value=fake_mall),
+        patch(
+            "app.agents.intent_router.IntentRouter.route_model",
+            new=SimpleNamespace(
+                invoke=lambda _msgs: RouteResult(intent="custom_keycap_order", reason="定制下单")
+            ),
+        ),
+    ):
+        agent = await init_customer_agent(checkpointer)
+        fastapi_app.state.agent = agent
+        fastapi_app.dependency_overrides[get_session] = override_get_session
+
+        headers = {"X-Internal-Secret": settings.app.internal_secret, "X-User-Id": "1001"}
+        try:
+            transport = httpx.ASGITransport(app=fastapi_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                s_resp = await client.post("/internal/cs/client/sessions", headers=headers, json={})
+                sid = s_resp.json()["id"]
+
+                # 1. 发送带图定制消息 -> 自动将 uploaded_custom_images[-1] 注入 interrupt draft["custom_image_url"]
+                chat_resp = await client.post(
+                    f"/internal/cs/client/sessions/{sid}/chat/stream",
+                    headers=headers,
+                    json={
+                        "message": "帮我定制白色 K80",
+                        "image_urls": ["/oss/custom_keycap/first.png", "/oss/custom_keycap/latest.png"],
+                    },
+                )
+                assert chat_resp.status_code == 200
+                frames = _parse_sse_json_frames(chat_resp.text)
+                intr_events = [d for ev, d in frames if ev == "interrupt"]
+                assert len(intr_events) == 1
+                assert intr_events[0]["interrupt_type"] == "order_confirm"
+                assert intr_events[0]["payload"]["is_customizable"] is True
+                assert intr_events[0]["payload"]["custom_image_url"] == "/oss/custom_keycap/latest.png"
+
+                # 2. 卡片确认时替换图片与备注 -> 调用 direct_create_order 并输出 order_created 卡片
+                resume_resp = await client.post(
+                    f"/internal/cs/client/sessions/{sid}/resume/stream",
+                    headers=headers,
+                    json={
+                        "action": "confirm",
+                        "address_id": 501,
+                        "custom_image_url": "/oss/custom_keycap/card-override.png",
+                        "custom_remark": "ESC 单独印 Logo",
+                    },
+                )
+                assert resume_resp.status_code == 200
+                res_frames = _parse_sse_json_frames(resume_resp.text)
+                created_cards = [d for ev, d in res_frames if ev == "card"]
+                assert len(created_cards) == 1
+                assert created_cards[0]["card_type"] == "order_created"
+                assert created_cards[0]["payload"]["order_no"] == "KC202612040088"
+                assert created_cards[0]["payload"]["is_customizable"] is True
+                assert created_cards[0]["payload"]["custom_image_url"] == "/oss/custom_keycap/card-override.png"
+                assert created_cards[0]["payload"]["custom_remark"] == "ESC 单独印 Logo"
+
+                fake_mall.direct_create_order.assert_awaited_once_with(
+                    user_id=1001,
+                    product_id=201,
+                    sku_id=3001,
+                    quantity=1,
+                    address_id=501,
+                    idempotency_key="draft-custom-001",
+                    custom_image_url="/oss/custom_keycap/card-override.png",
+                    custom_remark="ESC 单独印 Logo",
+                )
+        finally:
+            fastapi_app.dependency_overrides.clear()
+            await engine.dispose()
+
+    # 3. Review Focus #5: 直接恢复子图传入空串、None 或 javascript:alert(1) 必须被拦截，绝不调 direct_create_order
+    # 即使草稿曾自动绑定过 /oss/a.png，若恢复时显式传入空串或非法协议也绝不允许回退绕过
+    for idx, (initial_images, bad_image_url) in enumerate(
+        [
+            ([], None),
+            ([], ""),
+            (["/oss/a.png"], ""),
+            (["/oss/a.png"], "   "),
+            (["/oss/a.png"], "javascript:alert(1)"),
+        ]
+    ):
+        fake_mall.direct_create_order.reset_mock()
+        sub_checkpointer = MemorySaver()
+        with (
+            patch(
+                "app.agents.custom_keycap_order.create_agent",
+                return_value=SimpleNamespace(ainvoke=_fake_custom_agent),
+            ),
+            patch("app.agents.custom_keycap_order.get_mall_client", return_value=fake_mall),
+            patch(
+                "app.agents.intent_router.IntentRouter.route_model",
+                new=SimpleNamespace(
+                    invoke=lambda _msgs: RouteResult(intent="custom_keycap_order", reason="定制下单")
+                ),
+            ),
+        ):
+            graph = await init_customer_agent(sub_checkpointer)
+            cfg = {"configurable": {"thread_id": f"guard-{idx}", "user_id": 1001}}
+            await graph.ainvoke(
+                {
+                    "messages": [HumanMessage(content="定制 K80")],
+                    "uploaded_custom_images": list(initial_images),
+                    "user_id": 1001,
+                },
+                cfg,
+            )
+            resume_payload: dict[str, object] = {"action": "confirm", "address_id": 501}
+            if bad_image_url is not None:
+                resume_payload["custom_image_url"] = bad_image_url
+            resumed = await graph.ainvoke(Command(resume=resume_payload), cfg)
+
+        fake_mall.direct_create_order.assert_not_awaited()
+        last_msg = resumed["messages"][-1]
+        assert isinstance(last_msg, AIMessage)
+        assert "上传" in last_msg.content
+        assert resumed.get("turn_cards") == []
+        assert resumed.get("pending_order_draft") is None
+
+    # 4. 取消草稿：不调 direct_create_order 并清理状态
+    fake_mall.direct_create_order.reset_mock()
+    cancel_checkpointer = MemorySaver()
+    with (
+        patch(
+            "app.agents.custom_keycap_order.create_agent",
+            return_value=SimpleNamespace(ainvoke=_fake_custom_agent),
+        ),
+        patch("app.agents.custom_keycap_order.get_mall_client", return_value=fake_mall),
+        patch(
+            "app.agents.intent_router.IntentRouter.route_model",
+            new=SimpleNamespace(
+                invoke=lambda _msgs: RouteResult(intent="custom_keycap_order", reason="定制下单")
+            ),
+        ),
+    ):
+        graph = await init_customer_agent(cancel_checkpointer)
+        cfg = {"configurable": {"thread_id": "cancel-custom-1", "user_id": 1001}}
+        await graph.ainvoke({"messages": [HumanMessage(content="定制 K80")], "user_id": 1001}, cfg)
+        canceled = await graph.ainvoke(Command(resume={"action": "cancel"}), cfg)
+    fake_mall.direct_create_order.assert_not_awaited()
+    assert canceled.get("pending_order_draft") is None
+    assert "取消" in canceled["messages"][-1].content
+
+
+@pytest.mark.asyncio
+async def test_custom_keycap_order_guest_mode_isolation():
+    """验证访客模式下允许咨询可定制商品并展示商品卡，尝试定制下单时返回 login_required 卡片且绝不触发下单草稿中断。"""
+    sample_products = [
+        {
+            "id": 201,
+            "product_name": "KlackCraft K80 客制化键盘",
+            "image": "https://img/k80.png",
+            "price": "799.00",
+            "stock": 5,
+            "sales": 30,
+            "has_customizable_sku": 1,
+        }
+    ]
+
+    async def fake_guest_browse(state, config=None):
+        _ = config
+        return {
+            "messages": list(state["messages"])
+            + [
+                AIMessage(
+                    content="",
+                    tool_calls=[{"name": "list_customizable_products", "args": {}, "id": "tc-g1", "type": "tool_call"}],
+                ),
+                ToolMessage(
+                    name="list_customizable_products",
+                    tool_call_id="tc-g1",
+                    content=json.dumps({"ok": True, "products": sample_products, "count": 1}, ensure_ascii=False),
+                ),
+                AIMessage(content="目前 **KlackCraft K80 客制化键盘** 支持键帽图案定制。"),
+            ]
+        }
+
+    async def fake_guest_order_attempt(state, config=None):
+        _ = config
+        return {
+            "messages": list(state["messages"])
+            + [
+                AIMessage(content="当前为访客模式，请先登录商城账号后再上传图案并创建定制订单。"),
+            ]
+        }
+
+    fake_mall = SimpleNamespace(direct_create_order=AsyncMock())
+
+    # 1. 咨询哪些键盘支持定制 -> 正常返回 product_list 卡片，不弹 login_required
+    with (
+        patch(
+            "app.agents.custom_keycap_order.create_agent",
+            return_value=SimpleNamespace(ainvoke=fake_guest_browse),
+        ),
+        patch("app.agents.custom_keycap_order.get_mall_client", return_value=fake_mall),
+    ):
+        guest_subgraph = await init_custom_keycap_order_agent(guest_mode=True)
+        browse_res = await guest_subgraph.ainvoke(
+            {
+                "messages": [HumanMessage(content="哪些键盘支持键帽图案定制？")],
+                "is_guest": True,
+                "turn_cards": [],
+            }
+        )
+    assert browse_res.get("pending_order_draft") is None
+    assert len(browse_res["turn_cards"]) == 1
+    assert browse_res["turn_cards"][0]["card_type"] == "product_list"
+    assert browse_res["turn_cards"][0]["payload"]["products"][0]["has_customizable_sku"] == 1
+
+    # 2. 访客尝试定制下单 -> 返回 login_required 卡片且不触发 direct_create_order
+    with (
+        patch(
+            "app.agents.custom_keycap_order.create_agent",
+            return_value=SimpleNamespace(ainvoke=fake_guest_order_attempt),
+        ),
+        patch("app.agents.custom_keycap_order.get_mall_client", return_value=fake_mall),
+    ):
+        guest_subgraph = await init_custom_keycap_order_agent(guest_mode=True)
+        order_res = await guest_subgraph.ainvoke(
+            {
+                "messages": [HumanMessage(content="帮我定制下单这款 K80 键盘")],
+                "is_guest": True,
+                "turn_cards": [],
+            }
+        )
+    assert order_res.get("pending_order_draft") is None
+    assert any(c.get("card_type") == "login_required" for c in order_res["turn_cards"])
+    fake_mall.direct_create_order.assert_not_awaited()
+
+    # 3. 访客直接向子图传入图片也必须立即返回 login_required 卡片
+    with (
+        patch(
+            "app.agents.custom_keycap_order.create_agent",
+            return_value=SimpleNamespace(ainvoke=AsyncMock(side_effect=AssertionError("不应调模型"))),
+        ),
+        patch("app.agents.custom_keycap_order.get_mall_client", return_value=fake_mall),
+    ):
+        guest_subgraph = await init_custom_keycap_order_agent(guest_mode=True)
+        img_res = await guest_subgraph.ainvoke(
+            {
+                "messages": [
+                    HumanMessage(content="按这张图定制", additional_kwargs={"image_urls": ["/oss/a.png"]})
+                ],
+                "is_guest": True,
+                "turn_cards": [],
+            }
+        )
+    assert img_res.get("pending_order_draft") is None
+    assert any(c.get("card_type") == "login_required" for c in img_res["turn_cards"])
+    fake_mall.direct_create_order.assert_not_awaited()

@@ -112,6 +112,12 @@ def _build_address_required_card(
 
 def _extract_shopping_outputs(
     new_messages: list[Any],
+    *,
+    draft_tool_name: str = "prepare_order_draft",
+    product_list_tool_names: tuple[str, ...] = (
+        "list_hot_and_popular_products",
+        "search_products",
+    ),
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """从本轮工具调用消息中提取推荐商品卡片、缺失地址引导卡与待确认下单草稿。"""
     recommended_products: list[dict[str, Any]] = []
@@ -128,7 +134,7 @@ def _extract_shopping_outputs(
             continue
 
         if (
-            msg.name == "prepare_order_draft"
+            msg.name == draft_tool_name
             and not payload.get("ok")
             and payload.get("reason") == "no_address"
         ) or (
@@ -142,7 +148,7 @@ def _extract_shopping_outputs(
         if not payload.get("ok"):
             continue
 
-        if msg.name in ("list_hot_and_popular_products", "search_products"):
+        if msg.name in product_list_tool_names:
             raw_products = payload.get("products")
             if isinstance(raw_products, list):
                 _merge_products(recommended_products, seen_ids, raw_products)
@@ -150,7 +156,7 @@ def _extract_shopping_outputs(
             raw_product = payload.get("product")
             if isinstance(raw_product, Mapping):
                 detail_product = dict(raw_product)
-        elif msg.name == "prepare_order_draft":
+        elif msg.name == draft_tool_name:
             raw_draft = payload.get("draft")
             if isinstance(raw_draft, Mapping):
                 pending_draft = dict(raw_draft)
@@ -181,6 +187,8 @@ async def _resolve_owned_address_id(
     draft: Mapping[str, Any],
     resume_payload: Mapping[str, Any],
     user_id: int,
+    *,
+    mall_client: Any = None,
 ) -> int | None:
     """校验恢复下单时提交的 address_id 确实属于当前登录用户，防止越权篡改。"""
     raw_address_id = resume_payload.get("address_id")
@@ -206,8 +214,9 @@ async def _resolve_owned_address_id(
     if selected_id == to_optional_int(draft.get("address_id")):
         return selected_id
 
+    client = mall_client if mall_client is not None else get_mall_client()
     try:
-        fetched = await get_mall_client().list_user_addresses(user_id)
+        fetched = await client.list_user_addresses(user_id)
     except MallClientError:
         return None
     fetched_ids = {
@@ -216,6 +225,187 @@ async def _resolve_owned_address_id(
         if isinstance(addr, Mapping) and to_optional_int(addr.get("id")) is not None
     }
     return selected_id if selected_id in fetched_ids else None
+
+
+def _resolve_receiver_snapshot(
+    draft: Mapping[str, Any],
+    selected_address_id: int,
+) -> tuple[str, str, str, str]:
+    """从草稿可用地址列表中解析收货人快照与摘要文本。"""
+    available_addresses = draft.get("available_addresses") or []
+    matched_address = next(
+        (
+            addr
+            for addr in available_addresses
+            if isinstance(addr, Mapping)
+            and to_optional_int(addr.get("id")) == selected_address_id
+        ),
+        None,
+    )
+    receiver_name = str(
+        (matched_address or {}).get("real_name") or draft.get("receiver_name") or ""
+    )
+    receiver_phone = str(
+        (matched_address or {}).get("phone") or draft.get("receiver_phone") or ""
+    )
+    receiver_address = str(
+        (matched_address or {}).get("full_address")
+        or draft.get("receiver_address")
+        or ""
+    )
+    receiver_parts = [p for p in (receiver_name, receiver_phone, receiver_address) if p]
+    return receiver_name, receiver_phone, receiver_address, " ".join(receiver_parts)
+
+
+def _build_order_created_card_info(
+    order_result: Mapping[str, Any],
+    draft: Mapping[str, Any],
+    selected_address_id: int,
+    product_id_int: int,
+    sku_id_int: int,
+    quantity_int: int,
+    *,
+    extra_fields: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any], str, str, str, str]:
+    """装配 order_created 卡片载荷与待支付回复提示所需字段。"""
+    receiver_name, receiver_phone, receiver_address, receiver_summary = (
+        _resolve_receiver_snapshot(draft, selected_address_id)
+    )
+    order_no = str(pick_field(order_result, "orderNo", "order_no", default="") or "")
+    pay_price = format_decimal(
+        pick_field(order_result, "payPrice", "pay_price", default=draft.get("total_pay_price"))
+    )
+    remaining_seconds = to_int(
+        pick_field(order_result, "remainingSeconds", "remaining_seconds"),
+        0,
+    )
+    payment_url = str(
+        pick_field(order_result, "paymentUrl", "payment_url", default="")
+        or (f"/order_payment?orderNo={order_no}" if order_no else "")
+    )
+    created_order: dict[str, Any] = {
+        "order_no": order_no,
+        "product_id": to_js_safe_id(product_id_int),
+        "product_name": draft.get("product_name"),
+        "product_image": draft.get("product_image"),
+        "sku_id": to_js_safe_id(sku_id_int),
+        "sku_name": draft.get("sku_name"),
+        "quantity": quantity_int,
+        "pay_price": pay_price,
+        "remaining_seconds": remaining_seconds,
+        "payment_url": payment_url,
+        "receiver_name": receiver_name,
+        "receiver_phone": receiver_phone,
+        "receiver_address": receiver_address,
+        "paid": to_int(order_result.get("paid"), 0),
+        "status": to_int(order_result.get("status"), 0),
+    }
+    if extra_fields:
+        created_order.update(extra_fields)
+
+    countdown_hint = (
+        f"请在 {max(remaining_seconds // 60, 1)} 分钟内完成支付。"
+        if remaining_seconds > 0
+        else "请尽快前往支付页面完成支付。"
+    )
+    address_line = f"收货信息：{receiver_summary}；" if receiver_summary else ""
+    return created_order, order_no, pay_price, address_line, countdown_hint
+
+
+def _build_cancel_order_result(
+    state: CustomerAgentState,
+    default_message: str = "好的，已为您取消本次下单确认。如需调整规格或推荐其他商品，随时告诉我。",
+) -> dict[str, Any]:
+    """统一清理待确认下单草稿并返回取消文案。"""
+    resume_payload = state.get("order_resume_payload") or {}
+    reason = resume_payload.get("reason") if isinstance(resume_payload, Mapping) else None
+    text = (
+        "已为您取消上一笔待确认订单草稿。"
+        if reason == "superseded_by_new_message"
+        else default_message
+    )
+    return {
+        "pending_order_draft": None,
+        "order_resume_payload": None,
+        "turn_cards": [],
+        "messages": [AIMessage(content=text)],
+    }
+
+
+async def _resolve_selected_address_or_error(
+    draft: Mapping[str, Any],
+    resume_payload: Mapping[str, Any],
+    user_id: int,
+    base_clear: Mapping[str, Any],
+    *,
+    mall_client: Any = None,
+) -> tuple[int | None, dict[str, Any] | None]:
+    """校验收货地址归属；无效或缺失地址时返回可直接返回的失败响应。"""
+    client = mall_client if mall_client is not None else get_mall_client()
+    selected_address_id = await _resolve_owned_address_id(
+        draft,
+        resume_payload,
+        user_id,
+        mall_client=client,
+    )
+    if selected_address_id is not None:
+        return selected_address_id, None
+
+    if not draft.get("available_addresses"):
+        try:
+            latest_addresses = await client.list_user_addresses(user_id)
+        except MallClientError:
+            latest_addresses = None
+        if latest_addresses is not None and len(latest_addresses) == 0:
+            return None, {
+                **base_clear,
+                "turn_cards": [_build_address_required_card()],
+                "messages": [
+                    AIMessage(
+                        content="您当前尚未设置收货地址，未能创建订单。请先前往个人中心收货地址页面新增地址后再下单。"
+                    )
+                ],
+            }
+    return None, {
+        **base_clear,
+        "messages": [
+            AIMessage(
+                content="所选收货地址无效或不属于当前账户，未能提交订单。请核对个人中心收货地址后重试。"
+            )
+        ],
+    }
+
+
+async def _handle_direct_create_error(
+    exc: MallClientError,
+    user_id: int,
+    base_clear: Mapping[str, Any],
+    *,
+    mall_client: Any = None,
+) -> dict[str, Any]:
+    """处理 direct_create_order 业务异常（含空地址触发地址引导卡）。"""
+    client = mall_client if mall_client is not None else get_mall_client()
+    if "地址" in exc.message:
+        try:
+            latest_addresses = await client.list_user_addresses(user_id)
+        except MallClientError:
+            latest_addresses = None
+        if latest_addresses is not None and len(latest_addresses) == 0:
+            return {
+                **base_clear,
+                "turn_cards": [_build_address_required_card()],
+                "messages": [
+                    AIMessage(
+                        content="您当前尚未设置收货地址，请先前往个人中心收货地址页面新增后再下单。"
+                    )
+                ],
+            }
+    return {
+        **base_clear,
+        "messages": [
+            AIMessage(content=f"订单创建失败（{exc.message}），请稍后重试或联系人工客服。")
+        ],
+    }
 
 
 def _has_order_draft(state: CustomerAgentState) -> str:
@@ -301,35 +491,14 @@ async def init_recommend_order_agent(*, guest_mode: bool = False) -> CompiledSta
                 "messages": [AIMessage(content="当前待确认下单草稿已失效，请重新挑选商品下单。")],
             }
 
-        selected_address_id = await _resolve_owned_address_id(
+        selected_address_id, addr_err = await _resolve_selected_address_or_error(
             draft,
             resume_payload,
             user_id,
+            base_clear,
         )
-        if selected_address_id is None:
-            if not draft.get("available_addresses"):
-                try:
-                    latest_addresses = await get_mall_client().list_user_addresses(user_id)
-                except MallClientError:
-                    latest_addresses = None
-                if latest_addresses is not None and len(latest_addresses) == 0:
-                    return {
-                        **base_clear,
-                        "turn_cards": [_build_address_required_card()],
-                        "messages": [
-                            AIMessage(
-                                content="您当前尚未设置收货地址，未能创建订单。请先前往个人中心收货地址页面新增地址后再下单。"
-                            )
-                        ],
-                    }
-            return {
-                **base_clear,
-                "messages": [
-                    AIMessage(
-                        content="所选收货地址无效或不属于当前账户，未能提交订单。请核对个人中心收货地址后重试。"
-                    )
-                ],
-            }
+        if addr_err is not None or selected_address_id is None:
+            return addr_err  # type: ignore[return-value]
 
         product_id_int = to_int(draft.get("product_id"), 0)
         sku_id_int = to_int(draft.get("sku_id"), 0)
@@ -344,87 +513,18 @@ async def init_recommend_order_agent(*, guest_mode: bool = False) -> CompiledSta
                 idempotency_key=str(draft["draft_id"]),
             )
         except MallClientError as exc:
-            if "地址" in exc.message:
-                try:
-                    latest_addresses = await get_mall_client().list_user_addresses(user_id)
-                except MallClientError:
-                    latest_addresses = None
-                if latest_addresses is not None and len(latest_addresses) == 0:
-                    return {
-                        **base_clear,
-                        "turn_cards": [_build_address_required_card()],
-                        "messages": [
-                            AIMessage(
-                                content="您当前尚未设置收货地址，请先前往个人中心收货地址页面新增后再下单。"
-                            )
-                        ],
-                    }
-            return {
-                **base_clear,
-                "messages": [
-                    AIMessage(content=f"订单创建失败（{exc.message}），请稍后重试或联系人工客服。")
-                ],
-            }
+            return await _handle_direct_create_error(exc, user_id, base_clear)
 
-        available_addresses = draft.get("available_addresses") or []
-        matched_address = next(
-            (
-                addr
-                for addr in available_addresses
-                if isinstance(addr, Mapping)
-                and to_optional_int(addr.get("id")) == selected_address_id
-            ),
-            None,
+        created_order, order_no, pay_price, address_line, countdown_hint = (
+            _build_order_created_card_info(
+                order_result,
+                draft,
+                selected_address_id,
+                product_id_int,
+                sku_id_int,
+                quantity_int,
+            )
         )
-        receiver_name = str(
-            (matched_address or {}).get("real_name") or draft.get("receiver_name") or ""
-        )
-        receiver_phone = str(
-            (matched_address or {}).get("phone") or draft.get("receiver_phone") or ""
-        )
-        receiver_address = str(
-            (matched_address or {}).get("full_address")
-            or draft.get("receiver_address")
-            or ""
-        )
-        receiver_parts = [p for p in (receiver_name, receiver_phone, receiver_address) if p]
-        receiver_summary = " ".join(receiver_parts)
-
-        order_no = str(pick_field(order_result, "orderNo", "order_no", default="") or "")
-        pay_price = format_decimal(
-            pick_field(order_result, "payPrice", "pay_price", default=draft.get("total_pay_price"))
-        )
-        remaining_seconds = to_int(
-            pick_field(order_result, "remainingSeconds", "remaining_seconds"),
-            0,
-        )
-        payment_url = str(
-            pick_field(order_result, "paymentUrl", "payment_url", default="")
-            or (f"/order_payment?orderNo={order_no}" if order_no else "")
-        )
-        created_order = {
-            "order_no": order_no,
-            "product_id": to_js_safe_id(product_id_int),
-            "product_name": draft.get("product_name"),
-            "product_image": draft.get("product_image"),
-            "sku_id": to_js_safe_id(sku_id_int),
-            "sku_name": draft.get("sku_name"),
-            "quantity": quantity_int,
-            "pay_price": pay_price,
-            "remaining_seconds": remaining_seconds,
-            "payment_url": payment_url,
-            "receiver_name": receiver_name,
-            "receiver_phone": receiver_phone,
-            "receiver_address": receiver_address,
-            "paid": to_int(order_result.get("paid"), 0),
-            "status": to_int(order_result.get("status"), 0),
-        }
-        countdown_hint = (
-            f"请在 {max(remaining_seconds // 60, 1)} 分钟内完成支付。"
-            if remaining_seconds > 0
-            else "请尽快前往支付页面完成支付。"
-        )
-        address_line = f"收货信息：{receiver_summary}；" if receiver_summary else ""
         return {
             **base_clear,
             "turn_cards": [{"card_type": "order_created", "payload": created_order}],
@@ -440,19 +540,7 @@ async def init_recommend_order_agent(*, guest_mode: bool = False) -> CompiledSta
         }
 
     def cancel_order_draft(state: CustomerAgentState) -> dict[str, Any]:
-        resume_payload = state.get("order_resume_payload") or {}
-        reason = resume_payload.get("reason") if isinstance(resume_payload, Mapping) else None
-        text = (
-            "已为您取消上一笔待确认订单草稿。"
-            if reason == "superseded_by_new_message"
-            else "好的，已为您取消本次下单确认。如需调整规格或推荐其他商品，随时告诉我。"
-        )
-        return {
-            "pending_order_draft": None,
-            "order_resume_payload": None,
-            "turn_cards": [],
-            "messages": [AIMessage(content=text)],
-        }
+        return _build_cancel_order_result(state)
 
     subgraph = StateGraph(CustomerAgentState)
     subgraph.add_node("shopping_advisor", shopping_advisor)

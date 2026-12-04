@@ -1,3 +1,4 @@
+import re
 from typing import Literal
 
 from langchain_core.messages import AIMessage, BaseMessage
@@ -7,10 +8,15 @@ from langgraph.types import Command
 
 from .after_sales_advisor import init_after_sales_advisor
 from .chitchat import init_chitchat_agent
+from .custom_keycap_order import init_custom_keycap_order_agent
 from .human_handoff import init_human_handoff_agent
 from .intent_router import router
 from .recommend_order import init_recommend_order_agent
 from .schemas import CustomerAgentState
+
+_NON_CUSTOM_IMAGE_INTENT_RE = re.compile(
+    r"(退款|退货|换货|售后|维权|坏了|破损|少件|发错|物流|快递|发货|订单状态|维修|投诉|举报|差评|索赔|转人工|人工客服|加急纠纷)"
+)
 
 
 def find_previous_ai_message(messages: list[BaseMessage]) -> str:
@@ -31,7 +37,15 @@ def find_previous_ai_message(messages: list[BaseMessage]) -> str:
 def route_node(
     state: CustomerAgentState,
 ) -> Command[
-    Literal["chitchat", "recommend_order", "after_sales", "human_handoff", "fallback", "__end__"]
+    Literal[
+        "chitchat",
+        "recommend_order",
+        "custom_keycap_order",
+        "after_sales",
+        "human_handoff",
+        "fallback",
+        "__end__",
+    ]
 ]:
     """意图路由节点：识别用户意图并通过 Command 直接跳转到对应业务分支。"""
     previous_workflow = state.get("active_workflow", "")
@@ -48,14 +62,65 @@ def route_node(
 
     messages = state["messages"]
     previous_ai_message = find_previous_ai_message(messages)
-    context = f"上一轮工作流：{previous_workflow}\n上一轮 AI 回复：{previous_ai_message}"
-
     latest_msg = messages[-1]
     query = getattr(latest_msg, "text", None) or (
         latest_msg.content if isinstance(latest_msg.content, str) else ""
     )
 
+    additional_kwargs = getattr(latest_msg, "additional_kwargs", None)
+    raw_image_urls = (
+        additional_kwargs.get("image_urls")
+        if isinstance(additional_kwargs, dict)
+        else None
+    )
+    image_urls = [
+        u.strip()
+        for u in (raw_image_urls if isinstance(raw_image_urls, list) else [])
+        if isinstance(u, str) and u.strip()
+    ]
+
+    context_lines = [
+        f"上一轮工作流：{previous_workflow}",
+        f"上一轮 AI 回复：{previous_ai_message}",
+    ]
+    if image_urls:
+        context_lines.append(f"[用户本轮上传了 {len(image_urls)} 张定制图案图片]")
+    context = "\n".join(context_lines)
+
+    # 纯发图无文本时直接进入定制子图，避免触发寒暄或被误判为 fallback
+    if image_urls and not query.strip():
+        return Command(
+            update={
+                "active_workflow": "custom_keycap_order",
+                "previous_workflow": previous_workflow,
+                "turn_cards": [],
+                "force_ticket": False,
+            },
+            goto="custom_keycap_order",
+        )
+
     result = router.route(query, context)
+
+    # 带图消息保护：未命中明确售后/投诉/转人工诉求（或上一轮已在定制流）时优先进入 custom_keycap_order
+    if image_urls:
+        if isinstance(result, str):
+            target_intent = "custom_keycap_order"
+        elif (
+            result.intent in ("after_sales", "human_handoff")
+            and _NON_CUSTOM_IMAGE_INTENT_RE.search(query)
+        ):
+            target_intent = result.intent
+        else:
+            target_intent = "custom_keycap_order"
+        return Command(
+            update={
+                "active_workflow": target_intent,
+                "previous_workflow": previous_workflow,
+                "turn_cards": [],
+                "force_ticket": False,
+            },
+            goto=target_intent,
+        )
 
     # 命中寒暄快路径时直接返回固定回复并结束本轮
     if isinstance(result, str):
@@ -70,14 +135,19 @@ def route_node(
             goto=END,
         )
 
+    target_intent = result.intent
+    # 上一轮为定制流时，短句/模糊追问避免被降级为 fallback
+    if previous_workflow == "custom_keycap_order" and target_intent == "fallback":
+        target_intent = "custom_keycap_order"
+
     return Command(
         update={
-            "active_workflow": result.intent,
+            "active_workflow": target_intent,
             "previous_workflow": previous_workflow,
             "turn_cards": [],
             "force_ticket": False,
         },
-        goto=result.intent,
+        goto=target_intent,
     )
 
 
@@ -101,6 +171,10 @@ async def init_customer_agent(checkpointer, *, guest_mode: bool = False):
     builder.add_node("chitchat", init_chitchat_agent(use_checkpointer=use_checkpointer))
     builder.add_node("recommend_order", await init_recommend_order_agent(guest_mode=guest_mode))
     builder.add_node(
+        "custom_keycap_order",
+        await init_custom_keycap_order_agent(guest_mode=guest_mode),
+    )
+    builder.add_node(
         "after_sales",
         await init_after_sales_advisor(use_checkpointer=use_checkpointer, guest_mode=guest_mode),
     )
@@ -110,6 +184,7 @@ async def init_customer_agent(checkpointer, *, guest_mode: bool = False):
     builder.add_edge(START, "route")
     builder.add_edge("chitchat", END)
     builder.add_edge("recommend_order", END)
+    builder.add_edge("custom_keycap_order", END)
     builder.add_edge("after_sales", END)
     builder.add_edge("human_handoff", END)
     builder.add_edge("fallback", END)

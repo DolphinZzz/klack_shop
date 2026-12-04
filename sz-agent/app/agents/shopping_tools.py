@@ -9,6 +9,7 @@ from langchain.tools import tool
 from langchain_core.runnables import RunnableConfig
 
 from app.infra.mall_client import MallClientError, get_mall_client
+from app.modules.chat.schema import MAX_CUSTOM_REMARK_LENGTH
 
 
 JS_SAFE_INTEGER_MAX = 9007199254740991
@@ -129,6 +130,9 @@ def normalize_product_summary(product: Mapping[str, Any]) -> dict[str, Any]:
         "is_postage": to_int(pick_field(product, "isPostage", "is_postage"), 0),
         "postage": format_decimal(product.get("postage")),
         "unit_name": str(pick_field(product, "unitName", "unit_name", default="") or ""),
+        "has_customizable_sku": 1
+        if to_int(pick_field(product, "hasCustomizableSku", "has_customizable_sku"), 0) == 1
+        else 0,
     }
 
 
@@ -142,6 +146,9 @@ def _normalize_sku(sku: Mapping[str, Any]) -> dict[str, Any]:
         "stock": to_int(sku.get("stock"), 0),
         "image": str(sku.get("image") or ""),
         "is_default": to_int(pick_field(sku, "isDefault", "is_default"), 0),
+        "is_customizable": 1
+        if to_int(pick_field(sku, "isCustomizable", "is_customizable"), 0) == 1
+        else 0,
     }
 
 
@@ -151,6 +158,12 @@ def normalize_product_detail(detail: Mapping[str, Any]) -> dict[str, Any]:
     raw_skus = detail.get("skus")
     skus = [_normalize_sku(s) for s in raw_skus] if isinstance(raw_skus, list) else []
     summary = normalize_product_summary(detail)
+    has_custom_sku = (
+        1
+        if summary.get("has_customizable_sku") == 1
+        or any(s.get("is_customizable") == 1 for s in skus)
+        else 0
+    )
     summary.update(
         {
             "keyword": str(detail.get("keyword") or ""),
@@ -161,6 +174,7 @@ def normalize_product_detail(detail: Mapping[str, Any]) -> dict[str, Any]:
             "flash_sale_id": to_optional_int(pick_field(detail, "flashSaleId", "flash_sale_id")),
             "freight_price": f"{freight:.2f}",
             "desc": str(detail.get("desc") or ""),
+            "has_customizable_sku": has_custom_sku,
             "skus": skus,
             "can_direct_order": not active_flash
             and to_int(pick_field(detail, "isShow", "is_show"), 1) == 1
@@ -265,6 +279,39 @@ async def search_products(
 
 
 @tool
+async def list_customizable_products(
+    keyword: str | None = None,
+    limit: int = 6,
+) -> dict[str, Any]:
+    """查询当前在售且支持键帽图案客制化的商品列表。
+
+    Args:
+        keyword: 可选商品关键词（如 K80、机械键盘、键帽）。
+        limit: 最多返回数量，默认 6。
+    """
+    bounded_limit = clamp_limit(limit, default=6, maximum=20)
+    try:
+        raw_items = await get_mall_client().list_customizable_products(
+            keyword=keyword,
+            limit=bounded_limit,
+        )
+    except MallClientError as exc:
+        return {"ok": False, "message": exc.message, "products": [], "count": 0}
+
+    products = []
+    for item in raw_items:
+        normalized = normalize_product_summary(item)
+        if pick_field(item, "hasCustomizableSku", "has_customizable_sku") is None:
+            normalized["has_customizable_sku"] = 1
+        products.append(normalized)
+    return {
+        "ok": True,
+        "products": products,
+        "count": len(products),
+    }
+
+
+@tool
 async def get_product_detail_and_skus(product_id: int) -> dict[str, Any]:
     """查询指定商品的详情、实时库存、全部 SKU 规格价格及是否处于限时秒杀活动。
 
@@ -310,23 +357,17 @@ async def list_user_addresses(config: RunnableConfig) -> dict[str, Any]:
     return {"ok": True, "addresses": addresses, "has_address": True}
 
 
-@tool
-async def prepare_order_draft(
+async def _prepare_order_draft_impl(
+    *,
     product_id: int | str,
     sku_id: int | str,
-    quantity: int = 1,
-    address_id: int | str | None = None,
-    *,
+    quantity: int,
+    address_id: int | str | None,
     config: RunnableConfig,
+    require_customizable: bool,
+    custom_remark: str = "",
 ) -> dict[str, Any]:
-    """核验库存、运费、秒杀限制与收货地址后生成待确认下单草稿，触发前端下单确认卡片。
-
-    Args:
-        product_id: 商品 ID。
-        sku_id: 用户已选定的具体 SKU 规格 ID。
-        quantity: 购买数量，默认 1。
-        address_id: 可选收货地址 ID，不传时默认使用用户的默认收货地址。
-    """
+    """共享的下单草稿核验与装配实现，支持常规下单与键帽客制化下单互斥校验。"""
     product_id_int = to_optional_int(product_id)
     sku_id_int = to_optional_int(sku_id)
     if product_id_int is None or product_id_int <= 0 or sku_id_int is None or sku_id_int <= 0:
@@ -377,6 +418,44 @@ async def prepare_order_draft(
             "ok": False,
             "reason": "sku_not_found",
             "message": f"未找到该商品的有效规格（SKU {sku_id_int}），请重新确认规格。",
+        }
+
+    sku_customizable = (
+        to_int(pick_field(matched_sku, "isCustomizable", "is_customizable"), 0) == 1
+    )
+    if require_customizable and not sku_customizable:
+        customizable_skus = [
+            {
+                "sku_id": to_js_safe_id(pick_field(s, "skuId", "sku_id", "id")),
+                "sku": str(s.get("sku") or ""),
+                "price": format_optional_decimal(s.get("price")),
+                "stock": to_int(s.get("stock"), 0),
+            }
+            for s in skus
+            if to_int(pick_field(s, "isCustomizable", "is_customizable"), 0) == 1
+        ]
+        if customizable_skus:
+            sku_hints = "、".join(
+                f"{item['sku']}（SKU {item['sku_id']}）" for item in customizable_skus
+            )
+            msg = (
+                f"当前所选规格（{matched_sku.get('sku') or sku_id_int}）不支持键帽图案定制；"
+                f"该商品支持客制化的规格有：{sku_hints}，请选择其中支持定制的规格。"
+            )
+        else:
+            msg = f"当前所选规格（{matched_sku.get('sku') or sku_id_int}）及该商品暂不支持键帽图案定制，请重新挑选支持客制化的商品。"
+        return {
+            "ok": False,
+            "reason": "sku_not_customizable",
+            "customizable_skus": customizable_skus,
+            "message": msg,
+        }
+
+    if not require_customizable and sku_customizable:
+        return {
+            "ok": False,
+            "reason": "customizable_sku_requires_image",
+            "message": "该规格为键帽客制化款，请先上传您的定制图案（或告知定制需求），我为您按定制流程创建订单。",
         }
 
     sku_stock = to_int(matched_sku.get("stock"), 0)
@@ -437,7 +516,7 @@ async def prepare_order_draft(
     if resolved_sku_id is None:
         resolved_sku_id = to_js_safe_id(sku_id_int)
 
-    draft = {
+    draft: dict[str, Any] = {
         "draft_id": uuid.uuid4().hex,
         "product_id": resolved_product_id,
         "product_name": str(pick_field(detail, "productName", "product_name", default="") or ""),
@@ -454,11 +533,79 @@ async def prepare_order_draft(
         "receiver_address": selected_address["full_address"],
         "available_addresses": addresses,
     }
+    if require_customizable:
+        cleaned_remark = str(custom_remark or "").strip()[:MAX_CUSTOM_REMARK_LENGTH]
+        draft["is_customizable"] = True
+        draft["custom_image_url"] = None
+        draft["custom_remark"] = cleaned_remark
+        return {
+            "ok": True,
+            "draft": draft,
+            "message": "已生成待确认客制化下单草稿（尚未创建订单，也不会扣款），请提示用户在下方确认卡片中核对商品规格、定制图案、备注、金额与收货地址后点击确认创建待支付订单；严禁声称已下单或点击即可完成支付。",
+        }
+
     return {
         "ok": True,
         "draft": draft,
         "message": "已生成待确认下单草稿（尚未创建订单，也不会扣款），请提示用户在下方确认卡片中核对商品规格、金额与收货地址后点击确认创建待支付订单；严禁声称已下单或点击即可完成支付。",
     }
+
+
+@tool
+async def prepare_order_draft(
+    product_id: int | str,
+    sku_id: int | str,
+    quantity: int = 1,
+    address_id: int | str | None = None,
+    *,
+    config: RunnableConfig,
+) -> dict[str, Any]:
+    """核验库存、运费、秒杀限制与收货地址后生成待确认下单草稿，触发前端下单确认卡片。
+
+    Args:
+        product_id: 商品 ID。
+        sku_id: 用户已选定的具体 SKU 规格 ID。
+        quantity: 购买数量，默认 1。
+        address_id: 可选收货地址 ID，不传时默认使用用户的默认收货地址。
+    """
+    return await _prepare_order_draft_impl(
+        product_id=product_id,
+        sku_id=sku_id,
+        quantity=quantity,
+        address_id=address_id,
+        config=config,
+        require_customizable=False,
+    )
+
+
+@tool
+async def prepare_custom_order_draft(
+    product_id: int | str,
+    sku_id: int | str,
+    quantity: int = 1,
+    address_id: int | str | None = None,
+    custom_remark: str = "",
+    *,
+    config: RunnableConfig,
+) -> dict[str, Any]:
+    """核验可客制化规格、库存、运费、秒杀限制与收货地址后生成待确认客制化下单草稿。
+
+    Args:
+        product_id: 商品 ID。
+        sku_id: 用户已选定的支持客制化的具体 SKU 规格 ID。
+        quantity: 购买数量，默认 1。
+        address_id: 可选收货地址 ID，不传时默认使用用户的默认收货地址。
+        custom_remark: 可选定制需求备注（最多 500 字）。
+    """
+    return await _prepare_order_draft_impl(
+        product_id=product_id,
+        sku_id=sku_id,
+        quantity=quantity,
+        address_id=address_id,
+        config=config,
+        require_customizable=True,
+        custom_remark=custom_remark,
+    )
 
 
 # 访客仅可使用公开商品查询工具，物理屏蔽地址读取与代下单工具
@@ -474,4 +621,17 @@ SHOPPING_TOOLS = [
     get_product_detail_and_skus,
     list_user_addresses,
     prepare_order_draft,
+]
+
+# 访客在定制子图仅可浏览可定制商品与规格，禁止读取地址或生成定制订单草稿
+GUEST_CUSTOM_ORDER_TOOLS = [
+    list_customizable_products,
+    get_product_detail_and_skus,
+]
+
+CUSTOM_ORDER_TOOLS = [
+    list_customizable_products,
+    get_product_detail_and_skus,
+    list_user_addresses,
+    prepare_custom_order_draft,
 ]
