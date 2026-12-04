@@ -26,5 +26,11 @@ public class AgentMallDTO {
 
         @Schema(description = "下单幂等键（同一草稿重复提交保持不变）", requiredMode = Schema.RequiredMode.REQUIRED)
         private String idempotencyKey;
+
+        @Schema(description = "客制化图案图片URL（购买可定制SKU时必填）")
+        private String customImageUrl;
+
+        @Schema(description = "客制化需求备注（选填，最多500字）")
+        private String customRemark;
     }
 }

@@ -84,6 +84,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.io.Serializable;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -93,6 +96,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -2157,6 +2161,11 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         CommonResponseEnum.INVALID.message("商品规格与商品不匹配")
                 .assertTrue(sku.getProductId() == null || !dto.getProductId().equals(sku.getProductId()));
 
+        boolean isCustomizableSku = Objects.equals(sku.getIsCustomizable(), 1);
+        if (isCustomizableSku) {
+            shopOrderCustomizationService.validateImageUrlAndRemark(dto.getCustomImageUrl(), dto.getCustomRemark());
+        }
+
         int quantity = dto.getQuantity();
         int skuStock = sku.getStock() == null ? 0 : sku.getStock();
         CommonResponseEnum.INVALID.message("商品规格库存不足").assertTrue(skuStock < quantity);
@@ -2209,6 +2218,21 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
                 .setIsDel(0);
         save(order);
         saveOrderStatusLog(order.getId(), ShopOrderStatusConstant.CHANGE_TYPE_CREATE_ORDER, ShopOrderStatusConstant.CHANGE_MESSAGE_CREATE_ORDER);
+        if (isCustomizableSku) {
+            ShopOrderCustomization customRecord = new ShopOrderCustomization()
+                    .setOrderId(order.getId())
+                    .setOrderNo(orderNo)
+                    .setCartId(snapshotCart.getId())
+                    .setUid(userId)
+                    .setProductId(product.getId())
+                    .setSkuId(sku.getId())
+                    .setProductName(product.getProductName() == null ? "" : product.getProductName())
+                    .setSkuName(sku.getSku() == null ? "" : sku.getSku())
+                    .setQuantity(quantity)
+                    .setCustomImageUrl(dto.getCustomImageUrl().trim())
+                    .setCustomRemark(dto.getCustomRemark());
+            shopOrderCustomizationService.createPendingRecords(order, List.of(customRecord));
+        }
 
         AgentMallVO.DirectOrderResult result = new AgentMallVO.DirectOrderResult();
         result.setOrderNo(orderNo);
@@ -2237,7 +2261,24 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
     }
 
     private static String buildDirectOrderFingerprint(AgentMallDTO.DirectCreateOrder dto) {
-        return dto.getProductId() + ":" + dto.getSkuId() + ":" + dto.getQuantity() + ":" + dto.getAddressId();
+        String normalizedImageUrl = dto.getCustomImageUrl() == null ? "" : dto.getCustomImageUrl().trim();
+        String normalizedRemark = dto.getCustomRemark() == null ? "" : dto.getCustomRemark().trim();
+        return dto.getProductId()
+                + ":" + dto.getSkuId()
+                + ":" + dto.getQuantity()
+                + ":" + dto.getAddressId()
+                + ":" + sha256Hex(normalizedImageUrl)
+                + ":" + sha256Hex(normalizedRemark);
+    }
+
+    private static String sha256Hex(String input) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(input.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
     }
 
     private void releaseAgentOrderLock(String lockKey, String lockToken) {

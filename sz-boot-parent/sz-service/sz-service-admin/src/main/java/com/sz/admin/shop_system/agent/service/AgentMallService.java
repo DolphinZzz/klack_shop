@@ -17,6 +17,8 @@ public interface AgentMallService {
 
     List<AgentMallVO.ProductSummary> searchProducts(String keyword, Integer categoryId, BigDecimal minPrice, BigDecimal maxPrice, Integer limit);
 
+    List<AgentMallVO.ProductSummary> listCustomizableProducts(String keyword, Integer limit);
+
     AgentMallVO.ProductDetail getProductDetail(Long productId);
 
     List<AgentMallVO.UserAddress> listUserAddresses(Long userId);

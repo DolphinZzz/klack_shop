@@ -7,6 +7,7 @@ import com.sz.admin.shop_system.constants.ShopOrderStatusConstant;
 import com.sz.admin.shop_system.mapper.ShopExpressInfoMapper;
 import com.sz.admin.shop_system.mapper.ShopExpressTemplateMapper;
 import com.sz.admin.shop_system.mapper.ShopOrderAfterSaleMapper;
+import com.sz.admin.shop_system.mapper.ShopOrderCustomizationMapper;
 import com.sz.admin.shop_system.mapper.ShopOrderMapper;
 import com.sz.admin.shop_system.mapper.ShopProductAttrValueMapper;
 import com.sz.admin.shop_system.mapper.ShopProductCartMapper;
@@ -22,6 +23,7 @@ import com.sz.admin.shop_system.pojo.po.ShopExpressTemplate;
 import com.sz.admin.shop_system.pojo.po.ShopFlashSale;
 import com.sz.admin.shop_system.pojo.po.ShopOrder;
 import com.sz.admin.shop_system.pojo.po.ShopOrderAfterSale;
+import com.sz.admin.shop_system.pojo.po.ShopOrderCustomization;
 import com.sz.admin.shop_system.pojo.po.ShopOrderStatus;
 import com.sz.admin.shop_system.pojo.po.ShopProduct;
 import com.sz.admin.shop_system.pojo.po.ShopProductAttrValue;
@@ -35,14 +37,15 @@ import com.sz.admin.shop_system.properties.ShopPaymentProperties;
 import com.sz.admin.shop_system.service.ShopCategoryService;
 import com.sz.admin.shop_system.service.ShopExpressService;
 import com.sz.admin.shop_system.service.ShopFlashSaleService;
-import com.sz.admin.shop_system.service.ShopOrderCustomizationService;
 import com.sz.admin.shop_system.service.ShopOrderStatusService;
 import com.sz.admin.shop_system.service.ShopProductAttrValueService;
 import com.sz.admin.shop_system.service.ShopProductService;
 import com.sz.admin.shop_system.service.ShopUserBillService;
 import com.sz.admin.shop_system.service.ShopUserIntegralBillService;
 import com.sz.admin.shop_system.service.ShopUserService;
+import com.sz.admin.shop_system.service.impl.ShopOrderCustomizationServiceImpl;
 import com.sz.admin.shop_system.service.impl.ShopOrderServiceImpl;
+import com.sz.admin.system.service.SysFileService;
 import com.sz.core.common.exception.common.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -124,8 +127,11 @@ class AgentMallServiceImplTest {
     @Mock
     private TransactionTemplate transactionTemplate;
     @Mock
-    private ShopOrderCustomizationService shopOrderCustomizationService;
+    private ShopOrderCustomizationMapper shopOrderCustomizationMapper;
+    @Mock
+    private SysFileService sysFileService;
 
+    private ShopOrderCustomizationServiceImpl shopOrderCustomizationService;
     private ShopOrderServiceImpl shopOrderService;
     private AgentMallServiceImpl agentMallService;
 
@@ -135,6 +141,14 @@ class AgentMallServiceImplTest {
             TransactionCallback<?> callback = inv.getArgument(0);
             return callback.doInTransaction(mock(TransactionStatus.class));
         });
+
+        shopOrderCustomizationService = spy(new ShopOrderCustomizationServiceImpl(
+                shopOrderCustomizationMapper,
+                shopOrderMapper,
+                shopOrderStatusService,
+                sysFileService
+        ));
+        ReflectionTestUtils.setField(shopOrderCustomizationService, "mapper", shopOrderCustomizationMapper);
 
         shopOrderService = new ShopOrderServiceImpl(
                 shopUserService,
@@ -631,6 +645,254 @@ class AgentMallServiceImplTest {
         AgentMallVO.ProductDetail flashDetail = agentMallService.getProductDetail(10L);
         assertTrue(Boolean.TRUE.equals(flashDetail.getActiveFlashSale()));
         assertEquals(0, new BigDecimal("199.00").compareTo(flashDetail.getSkus().get(0).getFlashPrice()));
+    }
+
+    @Test
+    void listCustomizableProducts_delegatesToMapperAndSetsHasCustomizableSku() {
+        ShopProduct p1 = buildActiveProduct(10L, 1, BigDecimal.ZERO);
+        p1.setProductName("客制化机械键盘 Pro");
+        ShopProduct p2 = buildActiveProduct(11L, 0, new BigDecimal("10.00"));
+        p2.setProductName("非定制键盘");
+
+        when(shopProductMapper.selectAgentCustomizableProducts("键盘", 6)).thenReturn(List.of(p1));
+        List<AgentMallVO.ProductSummary> customList = agentMallService.listCustomizableProducts(" 键盘 ", 6);
+        assertEquals(1, customList.size());
+        assertEquals(10L, customList.get(0).getId());
+        assertEquals(1, customList.get(0).getHasCustomizableSku());
+        verify(shopProductMapper).selectAgentCustomizableProducts("键盘", 6);
+
+        when(shopProductMapper.selectAgentRecommendProducts("hot", List.of(), 5)).thenReturn(List.of(p1, p2));
+        when(shopProductMapper.selectCustomizableProductIds(List.of(10L, 11L))).thenReturn(List.of(10L));
+        List<AgentMallVO.ProductSummary> recommended = agentMallService.recommendProducts("hot", null, 5);
+        assertEquals(2, recommended.size());
+        assertEquals(1, recommended.get(0).getHasCustomizableSku());
+        assertEquals(0, recommended.get(1).getHasCustomizableSku());
+
+        when(shopProductMapper.selectAgentSearchProducts("键盘", List.of(), null, null, 6)).thenReturn(List.of(p1, p2));
+        List<AgentMallVO.ProductSummary> searched = agentMallService.searchProducts(" 键盘 ", null, null, null, 6);
+        assertEquals(2, searched.size());
+        assertEquals(1, searched.get(0).getHasCustomizableSku());
+        assertEquals(0, searched.get(1).getHasCustomizableSku());
+
+        when(shopProductMapper.selectAgentCustomizableProducts(null, 6)).thenReturn(List.of());
+        assertTrue(agentMallService.listCustomizableProducts(null, 0).isEmpty());
+        verify(shopProductMapper).selectAgentCustomizableProducts(null, 6);
+
+        when(shopProductMapper.selectAgentCustomizableProducts("轴", 20)).thenReturn(List.of(p1));
+        assertEquals(1, agentMallService.listCustomizableProducts("轴", 99).size());
+        verify(shopProductMapper).selectAgentCustomizableProducts("轴", 20);
+    }
+
+    @Test
+    void getProductDetail_mapsSkuIsCustomizableAndHasCustomizableSku() {
+        ShopProduct product = buildActiveProduct(10L, 1, BigDecimal.ZERO);
+        when(shopProductService.getById(10L)).thenReturn(product);
+        when(shopFlashSaleService.getAvailableByProductId(eq(10L), any(LocalDateTime.class))).thenReturn(null);
+
+        ShopProductAttrValue customSku = buildActiveSku(100L, 10L, new BigDecimal("499.00"), 10);
+        customSku.setIsCustomizable(1);
+        ShopProductAttrValue normalSku = buildActiveSku(101L, 10L, new BigDecimal("399.00"), 8);
+        normalSku.setIsCustomizable(0);
+        ShopProductAttrValue nullFlagSku = buildActiveSku(102L, 10L, new BigDecimal("359.00"), 5);
+        nullFlagSku.setIsCustomizable(null);
+
+        when(shopProductAttrValueService.getListByProductId(10L)).thenReturn(List.of(customSku, normalSku, nullFlagSku));
+
+        AgentMallVO.ProductDetail detail = agentMallService.getProductDetail(10L);
+        assertEquals(1, detail.getHasCustomizableSku());
+        assertEquals(3, detail.getSkus().size());
+        assertEquals(1, detail.getSkus().get(0).getIsCustomizable());
+        assertEquals(0, detail.getSkus().get(1).getIsCustomizable());
+        assertEquals(0, detail.getSkus().get(2).getIsCustomizable());
+
+        when(shopProductAttrValueService.getListByProductId(10L)).thenReturn(List.of(normalSku, nullFlagSku));
+        AgentMallVO.ProductDetail nonCustomDetail = agentMallService.getProductDetail(10L);
+        assertEquals(0, nonCustomDetail.getHasCustomizableSku());
+    }
+
+    @Test
+    void directCreateForAgent_customizableSkuRejectsMissingOrUnsafeImageUrl() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.get(any())).thenReturn(null);
+        when(valueOperations.setIfAbsent(any(), anyString(), eq(30L), eq(TimeUnit.SECONDS))).thenReturn(true);
+
+        ShopProduct product = buildActiveProduct(10L, 1, BigDecimal.ZERO);
+        ShopProductAttrValue customSku = buildActiveSku(100L, 10L, new BigDecimal("499.00"), 10);
+        customSku.setIsCustomizable(1);
+
+        when(shopProductService.getById(10L)).thenReturn(product);
+        when(shopFlashSaleService.getAvailableByProductId(eq(10L), any(LocalDateTime.class))).thenReturn(null);
+        when(shopProductAttrValueService.getById(100L)).thenReturn(customSku);
+
+        for (String invalidUrl : new String[]{null, "", "   ", "javascript:alert(1)", "data:image/png;base64,AAA"}) {
+            AgentMallDTO.DirectCreateOrder dto = buildDirectOrderRequest(10L, 100L, 1, 55L, "draft-invalid-img");
+            dto.setCustomImageUrl(invalidUrl);
+
+            assertThrows(BusinessException.class, () -> agentMallService.directCreateOrder(101L, dto));
+        }
+
+        AgentMallDTO.DirectCreateOrder tooLongRemarkDto = buildDirectOrderRequest(10L, 100L, 1, 55L, "draft-long-remark");
+        tooLongRemarkDto.setCustomImageUrl("https://cdn.example.com/custom.png");
+        tooLongRemarkDto.setCustomRemark("a".repeat(501));
+        assertThrows(BusinessException.class, () -> agentMallService.directCreateOrder(101L, tooLongRemarkDto));
+
+        verify(shopProductCartMapper, never()).insert(any(ShopProductCart.class));
+        verify(shopOrderMapper, never()).insert(any(ShopOrder.class), anyBoolean());
+        verify(shopOrderCustomizationMapper, never()).insert(any(ShopOrderCustomization.class));
+    }
+
+    @Test
+    void directCreateForAgent_customizableSkuPersistsPendingCustomizationAndFingerprintsImageAndRemark() {
+        Map<Object, Object> redisStore = new ConcurrentHashMap<>();
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.get(any())).thenAnswer(inv -> redisStore.get(inv.getArgument(0)));
+        when(valueOperations.setIfAbsent(any(), any(), anyLong(), any(TimeUnit.class))).thenAnswer(inv ->
+                redisStore.putIfAbsent(inv.getArgument(0), inv.getArgument(1)) == null);
+        doAnswer(inv -> {
+            redisStore.put(inv.getArgument(0), inv.getArgument(1));
+            return null;
+        }).when(valueOperations).set(any(), any(), anyLong(), any(TimeUnit.class));
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), any())).thenAnswer(inv -> {
+            List<?> keys = inv.getArgument(1);
+            Object lockKey = keys.get(0);
+            Object expectedToken = inv.getArgument(2);
+            if (expectedToken != null && expectedToken.equals(redisStore.get(lockKey))) {
+                redisStore.remove(lockKey);
+                return 1L;
+            }
+            return 0L;
+        });
+
+        ShopProduct product = buildActiveProduct(10L, 1, BigDecimal.ZERO);
+        product.setProductName("客制化键帽键盘");
+        ShopProductAttrValue customSku = buildActiveSku(100L, 10L, new BigDecimal("499.00"), 10);
+        customSku.setSku("87键/客制化白");
+        customSku.setIsCustomizable(1);
+
+        when(shopProductService.getById(10L)).thenReturn(product);
+        when(shopFlashSaleService.getAvailableByProductId(eq(10L), any(LocalDateTime.class))).thenReturn(null);
+        when(shopProductAttrValueService.getById(100L)).thenReturn(customSku);
+
+        ShopUserAddress address = new ShopUserAddress();
+        address.setId(55L);
+        address.setUid(101L);
+        address.setRealName("张三");
+        address.setPhone("13800138000");
+        address.setProvince("上海市");
+        address.setCity("上海市");
+        address.setDistrict("浦东新区");
+        address.setDetail("张江高科88号");
+        when(shopUserAddressMapper.selectActiveByIdAndUid(55L, 101L)).thenReturn(address);
+
+        when(shopProductCartMapper.insert(any(ShopProductCart.class))).thenAnswer(inv -> {
+            ShopProductCart cart = inv.getArgument(0);
+            cart.setId(501L);
+            return 1;
+        });
+        when(shopOrderMapper.insert(any(ShopOrder.class), eq(true))).thenAnswer(inv -> {
+            ShopOrder order = inv.getArgument(0);
+            order.setId(9001L);
+            return 1;
+        });
+        when(shopOrderCustomizationMapper.insert(any(ShopOrderCustomization.class))).thenReturn(1);
+        when(shopPaymentProperties.getTimeoutMinutes()).thenReturn(30L);
+
+        AgentMallDTO.DirectCreateOrder dto = buildDirectOrderRequest(10L, 100L, 2, 55L, "draft-custom-1");
+        dto.setCustomImageUrl(" https://cdn.example.com/keycap-design.png ");
+        dto.setCustomRemark(" 樱花主题PBT热升华 ");
+
+        AgentMallVO.DirectOrderResult first = agentMallService.directCreateOrder(101L, dto);
+        AgentMallVO.DirectOrderResult second = agentMallService.directCreateOrder(101L, dto);
+
+        assertNotNull(first.getOrderNo());
+        assertEquals(first.getOrderNo(), second.getOrderNo());
+
+        ArgumentCaptor<ShopOrderCustomization> customCaptor = ArgumentCaptor.forClass(ShopOrderCustomization.class);
+        verify(shopOrderCustomizationMapper, times(1)).insert(customCaptor.capture());
+        ShopOrderCustomization savedCustom = customCaptor.getValue();
+        assertNotNull(savedCustom.getCustomNo());
+        assertTrue(savedCustom.getCustomNo().startsWith("DZ"));
+        assertEquals(9001L, savedCustom.getOrderId());
+        assertEquals(first.getOrderNo(), savedCustom.getOrderNo());
+        assertEquals(501L, savedCustom.getCartId());
+        assertEquals(101L, savedCustom.getUid());
+        assertEquals(10L, savedCustom.getProductId());
+        assertEquals(100L, savedCustom.getSkuId());
+        assertEquals("客制化键帽键盘", savedCustom.getProductName());
+        assertEquals("87键/客制化白", savedCustom.getSkuName());
+        assertEquals(2, savedCustom.getQuantity());
+        assertEquals("https://cdn.example.com/keycap-design.png", savedCustom.getCustomImageUrl());
+        assertEquals("樱花主题PBT热升华", savedCustom.getCustomRemark());
+        assertEquals(0, savedCustom.getStatus());
+        assertEquals(0, savedCustom.getIsDel());
+        assertEquals(0, savedCustom.getVersion());
+
+        ArgumentCaptor<ShopOrderStatus> statusCaptor = ArgumentCaptor.forClass(ShopOrderStatus.class);
+        verify(shopOrderStatusService, times(2)).save(statusCaptor.capture());
+        List<ShopOrderStatus> statusLogs = statusCaptor.getAllValues();
+        assertEquals(ShopOrderStatusConstant.CHANGE_TYPE_CREATE_ORDER, statusLogs.get(0).getChangeType());
+        assertEquals(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_SUBMIT, statusLogs.get(1).getChangeType());
+
+        AgentMallDTO.DirectCreateOrder changedImageDto = buildDirectOrderRequest(10L, 100L, 2, 55L, "draft-custom-1");
+        changedImageDto.setCustomImageUrl("https://cdn.example.com/other.png");
+        changedImageDto.setCustomRemark("樱花主题PBT热升华");
+        BusinessException imageMismatchEx = assertThrows(BusinessException.class,
+                () -> agentMallService.directCreateOrder(101L, changedImageDto));
+        assertTrue(imageMismatchEx.getMessage().contains("幂等键"));
+
+        AgentMallDTO.DirectCreateOrder changedRemarkDto = buildDirectOrderRequest(10L, 100L, 2, 55L, "draft-custom-1");
+        changedRemarkDto.setCustomImageUrl("https://cdn.example.com/keycap-design.png");
+        changedRemarkDto.setCustomRemark("黑色渐变键帽");
+        BusinessException remarkMismatchEx = assertThrows(BusinessException.class,
+                () -> agentMallService.directCreateOrder(101L, changedRemarkDto));
+        assertTrue(remarkMismatchEx.getMessage().contains("幂等键"));
+    }
+
+    @Test
+    void directCreateForAgent_nonCustomizableSkuIgnoresCustomizationPayload() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.get("shop:agent:order:idemp:101:draft-noncustom-1")).thenReturn(null);
+        when(valueOperations.setIfAbsent(eq("shop:agent:order:idemp:101:draft-noncustom-1:lock"), anyString(), eq(30L), eq(TimeUnit.SECONDS)))
+                .thenReturn(true);
+
+        ShopProduct product = buildActiveProduct(10L, 1, BigDecimal.ZERO);
+        ShopProductAttrValue normalSku = buildActiveSku(101L, 10L, new BigDecimal("299.00"), 10);
+        normalSku.setIsCustomizable(0);
+
+        when(shopProductService.getById(10L)).thenReturn(product);
+        when(shopFlashSaleService.getAvailableByProductId(eq(10L), any(LocalDateTime.class))).thenReturn(null);
+        when(shopProductAttrValueService.getById(101L)).thenReturn(normalSku);
+
+        ShopUserAddress address = new ShopUserAddress();
+        address.setId(55L);
+        address.setUid(101L);
+        address.setRealName("张三");
+        address.setPhone("13800138000");
+        address.setProvince("上海市");
+        address.setCity("上海市");
+        address.setDistrict("浦东新区");
+        address.setDetail("张江高科88号");
+        when(shopUserAddressMapper.selectActiveByIdAndUid(55L, 101L)).thenReturn(address);
+        when(shopProductCartMapper.insert(any(ShopProductCart.class))).thenAnswer(inv -> {
+            ShopProductCart cart = inv.getArgument(0);
+            cart.setId(502L);
+            return 1;
+        });
+        when(shopOrderMapper.insert(any(ShopOrder.class), eq(true))).thenAnswer(inv -> {
+            ShopOrder order = inv.getArgument(0);
+            order.setId(9002L);
+            return 1;
+        });
+        when(shopPaymentProperties.getTimeoutMinutes()).thenReturn(30L);
+
+        AgentMallDTO.DirectCreateOrder dto = buildDirectOrderRequest(10L, 101L, 1, 55L, "draft-noncustom-1");
+        dto.setCustomImageUrl("https://cdn.example.com/ignored.png");
+        dto.setCustomRemark("应忽略");
+
+        AgentMallVO.DirectOrderResult result = agentMallService.directCreateOrder(101L, dto);
+        assertNotNull(result.getOrderNo());
+        verify(shopOrderCustomizationMapper, never()).insert(any(ShopOrderCustomization.class));
+        verify(shopOrderStatusService, times(1)).save(any(ShopOrderStatus.class));
     }
 
     private static ShopProduct buildActiveProduct(Long id, int isPostage, BigDecimal postage) {

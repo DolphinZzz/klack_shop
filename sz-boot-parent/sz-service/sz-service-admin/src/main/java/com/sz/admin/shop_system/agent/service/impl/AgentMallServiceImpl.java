@@ -40,9 +40,11 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -75,10 +77,7 @@ public class AgentMallServiceImpl implements AgentMallService {
         int effectiveLimit = normalizeLimit(limit, DEFAULT_RECOMMEND_LIMIT);
         List<Integer> categoryIdList = resolveCategoryIds(categoryId);
         List<ShopProduct> products = shopProductMapper.selectAgentRecommendProducts(normalizedSort, categoryIdList, effectiveLimit);
-        if (products == null || products.isEmpty()) {
-            return Collections.emptyList();
-        }
-        return products.stream().map(this::toProductSummary).collect(Collectors.toList());
+        return toProductSummaries(products, false);
     }
 
     @Override
@@ -92,10 +91,15 @@ public class AgentMallServiceImpl implements AgentMallService {
         List<Integer> categoryIdList = resolveCategoryIds(categoryId);
         List<ShopProduct> products = shopProductMapper.selectAgentSearchProducts(
                 normalizedKeyword, categoryIdList, minPrice, maxPrice, effectiveLimit);
-        if (products == null || products.isEmpty()) {
-            return Collections.emptyList();
-        }
-        return products.stream().map(this::toProductSummary).collect(Collectors.toList());
+        return toProductSummaries(products, false);
+    }
+
+    @Override
+    public List<AgentMallVO.ProductSummary> listCustomizableProducts(String keyword, Integer limit) {
+        String normalizedKeyword = keyword == null ? null : keyword.trim();
+        int effectiveLimit = normalizeLimit(limit, DEFAULT_SEARCH_LIMIT);
+        List<ShopProduct> products = shopProductMapper.selectAgentCustomizableProducts(normalizedKeyword, effectiveLimit);
+        return toProductSummaries(products, true);
     }
 
     @Override
@@ -200,7 +204,33 @@ public class AgentMallServiceImpl implements AgentMallService {
         return ids.stream().distinct().collect(Collectors.toList());
     }
 
-    private AgentMallVO.ProductSummary toProductSummary(ShopProduct product) {
+    private List<AgentMallVO.ProductSummary> toProductSummaries(List<ShopProduct> products, boolean forceCustomizable) {
+        if (products == null || products.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Set<Long> customizableProductIds;
+        if (forceCustomizable) {
+            customizableProductIds = Collections.emptySet();
+        } else {
+            List<Long> productIds = products.stream()
+                    .map(ShopProduct::getId)
+                    .filter(Objects::nonNull)
+                    .distinct()
+                    .collect(Collectors.toList());
+            List<Long> matchedIds = productIds.isEmpty()
+                    ? Collections.emptyList()
+                    : shopProductMapper.selectCustomizableProductIds(productIds);
+            customizableProductIds = matchedIds == null
+                    ? Collections.emptySet()
+                    : new HashSet<>(matchedIds);
+        }
+        return products.stream()
+                .map(product -> toProductSummary(product,
+                        (forceCustomizable || (product.getId() != null && customizableProductIds.contains(product.getId()))) ? 1 : 0))
+                .collect(Collectors.toList());
+    }
+
+    private AgentMallVO.ProductSummary toProductSummary(ShopProduct product, Integer hasCustomizableSku) {
         AgentMallVO.ProductSummary vo = new AgentMallVO.ProductSummary();
         vo.setId(product.getId());
         vo.setProductName(product.getProductName());
@@ -219,6 +249,7 @@ public class AgentMallServiceImpl implements AgentMallService {
         vo.setIsPostage(product.getIsPostage());
         vo.setPostage(product.getPostage());
         vo.setUnitName(product.getUnitName());
+        vo.setHasCustomizableSku(hasCustomizableSku);
         return vo;
     }
 
@@ -256,6 +287,9 @@ public class AgentMallServiceImpl implements AgentMallService {
                         .map(sku -> toProductSku(sku, hasActiveFlashSale))
                         .collect(Collectors.toList());
         detail.setSkus(skus);
+        boolean hasCustomizableSku = skus.stream()
+                .anyMatch(sku -> Integer.valueOf(1).equals(sku.getIsCustomizable()));
+        detail.setHasCustomizableSku(hasCustomizableSku ? 1 : 0);
         return detail;
     }
 
@@ -269,6 +303,7 @@ public class AgentMallServiceImpl implements AgentMallService {
         vo.setStock(sku.getStock());
         vo.setImage(sku.getImage());
         vo.setIsDefault(sku.getIsDefault());
+        vo.setIsCustomizable(Integer.valueOf(1).equals(sku.getIsCustomizable()) ? 1 : 0);
         return vo;
     }
 

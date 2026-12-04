@@ -263,4 +263,45 @@
         LIMIT #{limit}
     </select>
 
+    <select id="selectAgentCustomizableProducts" resultMap="BaseResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM shop_product
+        WHERE is_del = 0
+          AND is_show = 1
+          AND EXISTS (
+              SELECT 1
+              FROM shop_product_attr_value v
+              WHERE v.product_id = shop_product.id
+                AND v.is_del = 0
+                AND v.is_customizable = 1
+          )
+        <if test="keyword != null and keyword.trim() != ''">
+            AND (
+                product_name LIKE CONCAT('%', #{keyword}, '%')
+                OR keyword LIKE CONCAT('%', #{keyword}, '%')
+                OR product_info LIKE CONCAT('%', #{keyword}, '%')
+            )
+        </if>
+        ORDER BY CASE WHEN stock &gt; 0 THEN 0 ELSE 1 END, is_hot DESC, sales DESC, browse DESC, id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectCustomizableProductIds" resultType="java.lang.Long">
+        SELECT DISTINCT product_id
+        FROM shop_product_attr_value
+        WHERE is_del = 0
+          AND is_customizable = 1
+        <choose>
+            <when test="productIds != null and productIds.size() &gt; 0">
+                AND product_id IN
+                <foreach collection="productIds" item="pid" open="(" separator="," close=")">
+                    #{pid}
+                </foreach>
+            </when>
+            <otherwise>
+                AND 1 = 0
+            </otherwise>
+        </choose>
+    </select>
+
 </mapper>

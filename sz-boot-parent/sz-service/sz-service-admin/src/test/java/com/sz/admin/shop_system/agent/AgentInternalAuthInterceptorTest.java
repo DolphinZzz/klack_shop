@@ -93,7 +93,7 @@ class AgentInternalAuthInterceptorTest {
             assertTrue(method.isAnnotationPresent(DebounceIgnore.class),
                     () -> method.getName() + " must carry @DebounceIgnore");
         }
-        assertEquals(8, endpointCount);
+        assertEquals(9, endpointCount);
     }
 
     @Test

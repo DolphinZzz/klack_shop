@@ -34,6 +34,7 @@ public class AgentMallVO {
         private Integer isPostage;
         private BigDecimal postage;
         private String unitName;
+        private Integer hasCustomizableSku;
     }
 
     @Data
@@ -47,6 +48,7 @@ public class AgentMallVO {
         private Integer stock;
         private String image;
         private Integer isDefault;
+        private Integer isCustomizable;
     }
 
     @Data
@@ -76,6 +78,7 @@ public class AgentMallVO {
         private BigDecimal postage;
         private String unitName;
         private String desc;
+        private Integer hasCustomizableSku;
         private List<ProductSku> skus;
     }
 

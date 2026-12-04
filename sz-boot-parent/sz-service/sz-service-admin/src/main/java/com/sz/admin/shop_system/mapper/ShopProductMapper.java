@@ -54,4 +54,9 @@ public interface ShopProductMapper extends BaseMapper<ShopProduct> {
                                                 @Param("minPrice") BigDecimal minPrice,
                                                 @Param("maxPrice") BigDecimal maxPrice,
                                                 @Param("limit") Integer limit);
+
+    List<ShopProduct> selectAgentCustomizableProducts(@Param("keyword") String keyword,
+                                                      @Param("limit") Integer limit);
+
+    List<Long> selectCustomizableProductIds(@Param("productIds") List<Long> productIds);
 }

@@ -60,6 +60,16 @@ public class AgentInternalController {
 
     @SaIgnore
     @DebounceIgnore
+    @Operation(summary = "内网可客制化商品查询")
+    @GetMapping("/products/customizable")
+    public ApiResult<List<AgentMallVO.ProductSummary>> listCustomizableProducts(
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "6") Integer limit) {
+        return ApiResult.success(agentMallService.listCustomizableProducts(keyword, limit));
+    }
+
+    @SaIgnore
+    @DebounceIgnore
     @Operation(summary = "内网商品详情与全量SKU查询")
     @GetMapping("/products/{productId}")
     public ApiResult<AgentMallVO.ProductDetail> getProductDetail(@PathVariable Long productId) {
