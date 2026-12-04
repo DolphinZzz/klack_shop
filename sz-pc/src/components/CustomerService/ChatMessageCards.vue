@@ -79,11 +79,29 @@ const customRemark = ref('');
 const uploadingCustomImage = ref(false);
 let customUploadSeq = 0;
 
+const hasWhitespaceOrControlChar = (value: string): boolean => {
+  if (/\s/.test(value)) return true;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return false;
+};
+
 const isValidCustomImageUrl = (value?: string | null): boolean => {
   const trimmed = (value || '').trim();
   if (!trimmed || trimmed.length > 512) return false;
-  if (/^https?:\/\/\S+/.test(trimmed)) return true;
-  return trimmed.startsWith('/') && !trimmed.startsWith('//');
+  if (hasWhitespaceOrControlChar(trimmed)) return false;
+  if (trimmed.startsWith('/')) {
+    return trimmed.length > 1 && !trimmed.startsWith('//') && !trimmed.startsWith('/\\');
+  }
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
 };
 
 const normalizeId = (id: CsEntityId | null | undefined): string | null => {
@@ -205,6 +223,11 @@ const handleCustomImageUpload = async (options: UploadRequestOptions) => {
     if (!url) {
       ElMessage.error('图片上传失败，未获取到文件地址');
       options.onError(new Error('missing upload url') as Parameters<UploadRequestOptions['onError']>[0]);
+      return;
+    }
+    if (!isValidCustomImageUrl(url)) {
+      ElMessage.error('图片上传返回地址无效，请重试');
+      options.onError(new Error('invalid upload url') as Parameters<UploadRequestOptions['onError']>[0]);
       return;
     }
     customImageUrl.value = url;

@@ -37,13 +37,13 @@
         </div>
 
         <el-alert
-          v-if="detailRecord.rejectReason"
+          v-if="detailRecord.rejectReason || detailRecord.status === CUSTOMIZATION_STATUS.REJECTED"
           type="error"
           :closable="false"
           show-icon
           class="reject-alert"
           title="审核驳回原因"
-          :description="detailRecord.rejectReason"
+          :description="detailRecord.rejectReason || '未填写驳回原因'"
         />
 
         <section class="detail-section">
@@ -130,9 +130,11 @@
 
 <script setup lang="ts">
 import { ref } from 'vue';
+import { ElMessage } from 'element-plus';
 import { Download } from '@element-plus/icons-vue';
 import { getShopOrderCustomizationDetailApi } from '@/api/modules/shop_system/shopOrderCustomization';
 import {
+  CUSTOMIZATION_STATUS,
   formatCustomizationDateTime,
   getCustomizationStatusLabel,
   getCustomizationStatusTagType,
@@ -151,17 +153,25 @@ const emit = defineEmits<{
 const visible = ref(false);
 const loading = ref(false);
 const detailRecord = ref<ShopOrderCustomizationRow | null>(null);
+let openReqSeq = 0;
 
 const open = async (id: number) => {
   if (!id) return;
+  const seq = ++openReqSeq;
   visible.value = true;
   loading.value = true;
   detailRecord.value = null;
   try {
     const res = await getShopOrderCustomizationDetailApi(id);
+    if (seq !== openReqSeq) return;
     detailRecord.value = res.data || null;
+  } catch {
+    if (seq !== openReqSeq) return;
+    ElMessage.error('获取定制订单详情失败');
   } finally {
-    loading.value = false;
+    if (seq === openReqSeq) {
+      loading.value = false;
+    }
   }
 };
 
