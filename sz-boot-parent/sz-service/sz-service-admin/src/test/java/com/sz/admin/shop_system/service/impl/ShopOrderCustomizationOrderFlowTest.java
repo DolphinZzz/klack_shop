@@ -453,6 +453,103 @@ class ShopOrderCustomizationOrderFlowTest {
     }
 
     @Test
+    void payment_rejectsUnconfirmedCustomizablePreOrderAndAllowsOnceCustomizationSubmitted() {
+        long userId = 101L;
+        String orderNo = "ORD605";
+        ShopOrder order = new ShopOrder()
+                .setId(605L)
+                .setOrderId(orderNo)
+                .setUid(userId)
+                .setCartIds("10")
+                .setPayPrice(new BigDecimal("499.00"))
+                .setUseIntegral(0)
+                .setPaid(0)
+                .setStatus(0)
+                .setSeckillId(0);
+
+        ShopProductCartAndSkuVO customCartRow = new ShopProductCartAndSkuVO();
+        customCartRow.setId(10L);
+        customCartRow.setUid(userId);
+        customCartRow.setProductId(100L);
+        customCartRow.setSkuId(1000L);
+        customCartRow.setIsCustomizable(1);
+
+        when(shopOrderMapper.selectByOrderNoAndUid(orderNo, userId)).thenReturn(order);
+        when(redisTemplate.getExpire("shop:order:payment:ttl:" + orderNo, TimeUnit.SECONDS)).thenReturn(600L);
+        when(shopOrderMapper.selectOrderCartWithSku(eq(List.of(10L)), eq(null), eq(null)))
+                .thenAnswer(inv -> new ArrayList<>(List.of(customCartRow)));
+
+        ShopOrderDTO.Payment paymentDto = new ShopOrderDTO.Payment();
+        paymentDto.setOrderNo(orderNo);
+        paymentDto.setPayType("yue");
+
+        try (MockedStatic<StpUserUtil> stpMock = mockStatic(StpUserUtil.class)) {
+            stpMock.when(StpUserUtil::getLoginIdAsLong).thenReturn(userId);
+
+            // 1. No customization record (abandoned pre-order) -> rejected before settlement
+            when(shopOrderCustomizationMapper.selectActiveByOrderId(605L)).thenReturn(List.of());
+            BusinessException missingEx = assertThrows(BusinessException.class, () -> shopOrderService.payment(paymentDto));
+            assertTrue(missingEx.getMessage().contains("上传定制图案"));
+
+            // 2. Pending record exists but customImageUrl is blank -> still rejected
+            ShopOrderCustomization blankImageRecord = buildCustomizationRow(
+                    6051L, 605L, ShopOrderCustomizationStatusEnum.PENDING_PAYMENT.getCode());
+            blankImageRecord.setCartId(10L);
+            blankImageRecord.setCustomImageUrl("   ");
+            when(shopOrderCustomizationMapper.selectActiveByOrderId(605L)).thenReturn(List.of(blankImageRecord));
+            assertThrows(BusinessException.class, () -> shopOrderService.payment(paymentDto));
+
+            verify(shopUserService, never()).updateById(any(ShopUser.class));
+            verify(shopOrderMapper, never()).update(any(ShopOrder.class), any(Boolean.class));
+            verify(shopOrderCustomizationService, never()).activateByOrderId(anyLong());
+
+            // 3. Valid pending customization record with matching cartId & image URL -> succeeds and activates
+            ShopOrderCustomization readyRecord = buildCustomizationRow(
+                    6052L, 605L, ShopOrderCustomizationStatusEnum.PENDING_PAYMENT.getCode());
+            readyRecord.setCartId(10L);
+            readyRecord.setCustomImageUrl("/oss/custom_keycap/ready.png");
+            when(shopOrderCustomizationMapper.selectActiveByOrderId(605L)).thenReturn(List.of(readyRecord));
+
+            ShopUser user = new ShopUser();
+            user.setUid(userId);
+            user.setNowMoney(new BigDecimal("1000.00"));
+            user.setIntegral(0);
+
+            ShopProductCart cart = new ShopProductCart();
+            cart.setId(10L);
+            cart.setUid(userId);
+            cart.setProductId(100L);
+            cart.setSkuId(1000L);
+            cart.setCartNum(1);
+
+            ShopProductAttrValue sku = new ShopProductAttrValue();
+            sku.setId(1000L);
+            sku.setProductId(100L);
+            sku.setStock(5);
+
+            ShopProduct product = new ShopProduct();
+            product.setId(100L);
+            product.setStock(5);
+
+            when(shopUserService.getById(userId)).thenReturn(user);
+            when(shopUserService.updateById(any(ShopUser.class))).thenReturn(true);
+            when(shopProductCartMapper.selectByUidAndIds(userId, List.of(10L))).thenReturn(List.of(cart));
+            when(shopProductAttrValueService.getById(1000L)).thenReturn(sku);
+            when(shopProductAttrValueService.updateById(any(ShopProductAttrValue.class))).thenReturn(true);
+            when(shopProductService.getById(100L)).thenReturn(product);
+            when(shopProductService.updateById(any(ShopProduct.class))).thenReturn(true);
+            when(shopUserBillService.save(any(ShopUserBill.class))).thenReturn(true);
+            when(shopOrderMapper.update(any(ShopOrder.class), eq(true))).thenReturn(1);
+
+            ShopPaymentVO result = shopOrderService.payment(paymentDto);
+            assertTrue(Boolean.TRUE.equals(result.getStatus()));
+        }
+
+        verify(shopOrderCustomizationService, times(1)).activateByOrderId(605L);
+        verify(shopOrderCustomizationMapper, times(1)).activateByOrderId(605L);
+    }
+
+    @Test
     void expireOrder_cancelsPendingCustomizations() {
         long userId = 101L;
         String orderNo = "ORD601";

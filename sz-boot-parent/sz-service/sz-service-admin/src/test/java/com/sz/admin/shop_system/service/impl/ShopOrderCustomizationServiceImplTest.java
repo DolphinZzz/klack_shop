@@ -129,7 +129,14 @@ class ShopOrderCustomizationServiceImplTest {
         assertThrows(BusinessException.class, () -> service.validateImageUrlAndRemark("   ", null));
         assertThrows(BusinessException.class, () -> service.validateImageUrlAndRemark("javascript:alert(1)", null));
         assertThrows(BusinessException.class, () -> service.validateImageUrlAndRemark("data:image/png;base64,abc", null));
+        assertThrows(BusinessException.class, () -> service.validateImageUrlAndRemark("file:///etc/passwd", null));
         assertThrows(BusinessException.class, () -> service.validateImageUrlAndRemark("//evil.com/a.png", null));
+        assertThrows(BusinessException.class, () -> service.validateImageUrlAndRemark("/\\evil.com/a.png", null));
+        assertThrows(BusinessException.class, () -> service.validateImageUrlAndRemark("/", null));
+        assertThrows(BusinessException.class, () -> service.validateImageUrlAndRemark("https://", null));
+        assertThrows(BusinessException.class, () -> service.validateImageUrlAndRemark("https://cdn.example.com/a b.png", null));
+        assertThrows(BusinessException.class, () -> service.validateImageUrlAndRemark("https://cdn.example.com/a\nb.png", null));
+        assertThrows(BusinessException.class, () -> service.validateImageUrlAndRemark("https://cdn.example.com/a\u007fb.png", null));
         assertThrows(BusinessException.class, () -> service.validateImageUrlAndRemark("https://cdn/" + "a".repeat(505), null));
         assertThrows(BusinessException.class, () -> service.validateImageUrlAndRemark("https://cdn/a.png", "r".repeat(501)));
 
@@ -193,6 +200,7 @@ class ShopOrderCustomizationServiceImplTest {
             ShopOrderCustomization pendingForReject = buildRecord(2L, 101L, 10L,
                     ShopOrderCustomizationStatusEnum.PENDING_AUDIT.getCode(), 2);
             when(shopOrderCustomizationMapper.selectActiveById(2L)).thenReturn(pendingForReject);
+            when(shopOrderMapper.selectOneById(101L)).thenReturn(buildOrder(101L, "ORDER101", 10L, 1, 0));
             when(shopOrderCustomizationMapper.updateByIdAndVersion(any(), eq(2), eq(1))).thenReturn(1);
 
             ShopOrderCustomizationDTO.Reject rejectDto = new ShopOrderCustomizationDTO.Reject();
@@ -216,6 +224,7 @@ class ShopOrderCustomizationServiceImplTest {
                     ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode(), 3);
             inProduction.setFactoryName("深圳键帽工坊");
             when(shopOrderCustomizationMapper.selectActiveById(4L)).thenReturn(inProduction);
+            when(shopOrderMapper.selectOneById(103L)).thenReturn(buildOrder(103L, "ORDER103", 10L, 1, 0));
             when(shopOrderCustomizationMapper.updateByIdAndVersion(any(), eq(3), eq(3))).thenReturn(1);
 
             ShopOrderCustomizationDTO.Complete completeDto = new ShopOrderCustomizationDTO.Complete();
@@ -261,6 +270,7 @@ class ShopOrderCustomizationServiceImplTest {
             ShopOrderCustomization pendingReject = buildRecord(11L, 201L, 10L,
                     ShopOrderCustomizationStatusEnum.PENDING_AUDIT.getCode(), 5);
             when(shopOrderCustomizationMapper.selectActiveById(11L)).thenReturn(pendingReject);
+            when(shopOrderMapper.selectOneById(201L)).thenReturn(buildOrder(201L, "ORDER201", 10L, 1, 0));
             when(shopOrderCustomizationMapper.updateByIdAndVersion(any(), eq(5), eq(1))).thenReturn(0);
 
             ShopOrderCustomizationDTO.Reject rejectDto = new ShopOrderCustomizationDTO.Reject();
@@ -475,7 +485,13 @@ class ShopOrderCustomizationServiceImplTest {
         assertThrows(BusinessException.class, () -> service.updateFactory(30L, ufDto));
 
         ShopOrderCustomization inProd = buildRecord(31L, 601L, 12L, 3, 2);
+        ShopOrder order = buildOrder(601L, "ORDER601", 12L, 1, 0);
+        order.setRealName("王五");
+        order.setUserPhone("13900001111");
+        order.setUserAddress("上海市浦东新区");
+        order.setPayTime(LocalDateTime.now());
         when(shopOrderCustomizationMapper.selectActiveById(31L)).thenReturn(inProd);
+        when(shopOrderMapper.selectOneById(601L)).thenReturn(order);
         when(shopOrderCustomizationMapper.updateByIdAndVersion(any(), eq(2), eq(3))).thenReturn(1);
         service.updateFactory(31L, ufDto);
 
@@ -491,12 +507,6 @@ class ShopOrderCustomizationServiceImplTest {
         verify(shopOrderStatusService, never()).save(any());
 
         // detail enriches order fields and statusText
-        ShopOrder order = buildOrder(601L, "ORDER601", 12L, 1, 0);
-        order.setRealName("王五");
-        order.setUserPhone("13900001111");
-        order.setUserAddress("上海市浦东新区");
-        order.setPayTime(LocalDateTime.now());
-        when(shopOrderMapper.selectOneById(601L)).thenReturn(order);
         ShopOrderCustomizationVO detail = service.detail(31L);
         assertEquals("厂家定制中", detail.getStatusText());
         assertEquals("王五", detail.getRealName());
@@ -527,6 +537,46 @@ class ShopOrderCustomizationServiceImplTest {
         assertTrue(completedSummary.getHasCustomization());
         assertTrue(completedSummary.getAllCompleted());
         assertEquals(4, completedSummary.getSummaryStatus());
+    }
+
+    @Test
+    void reject_updateFactory_complete_requirePaidUnshippedParentOrder() {
+        ShopOrderCustomization pendingAudit = buildRecord(40L, 700L, 15L,
+                ShopOrderCustomizationStatusEnum.PENDING_AUDIT.getCode(), 1);
+        ShopOrderCustomization inProd = buildRecord(41L, 701L, 15L,
+                ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode(), 2);
+
+        ShopOrderCustomizationDTO.Reject rejectDto = new ShopOrderCustomizationDTO.Reject();
+        rejectDto.setRejectReason("分辨率过低");
+
+        ShopOrderCustomizationDTO.UpdateFactory ufDto = new ShopOrderCustomizationDTO.UpdateFactory();
+        ufDto.setFactoryName("深圳键帽工坊");
+
+        ShopOrderCustomizationDTO.Complete completeDto = new ShopOrderCustomizationDTO.Complete();
+        completeDto.setFactoryRemark("已完成");
+
+        when(shopOrderCustomizationMapper.selectActiveById(40L)).thenReturn(pendingAudit);
+        when(shopOrderCustomizationMapper.selectActiveById(41L)).thenReturn(inProd);
+
+        List<ShopOrder> invalidParentOrders = java.util.Arrays.asList(
+                null,
+                buildOrder(700L, "ORDER700", 15L, 1, 5), // cancelled
+                buildOrder(700L, "ORDER700", 15L, 1, 1), // delivered
+                buildOrder(700L, "ORDER700", 15L, 0, 0), // unpaid
+                buildOrder(700L, "ORDER700", 15L, 1, 0).setIsDel(1) // soft deleted
+        );
+
+        for (ShopOrder invalidOrder : invalidParentOrders) {
+            when(shopOrderMapper.selectOneById(700L)).thenReturn(invalidOrder);
+            assertThrows(BusinessException.class, () -> service.reject(40L, rejectDto));
+
+            when(shopOrderMapper.selectOneById(701L)).thenReturn(invalidOrder);
+            assertThrows(BusinessException.class, () -> service.updateFactory(41L, ufDto));
+            assertThrows(BusinessException.class, () -> service.complete(41L, completeDto));
+        }
+
+        verify(shopOrderCustomizationMapper, never()).updateByIdAndVersion(any(), any(), any());
+        verify(shopOrderStatusService, never()).save(any());
     }
 
     @Test

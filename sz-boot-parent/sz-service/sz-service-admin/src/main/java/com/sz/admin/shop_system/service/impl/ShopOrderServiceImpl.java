@@ -7,6 +7,7 @@ import com.sz.admin.shop_system.agent.pojo.dto.AgentMallDTO;
 import com.sz.admin.shop_system.agent.pojo.vo.AgentMallVO;
 import com.sz.admin.shop_system.constants.ShopOrderStatusConstant;
 import com.sz.admin.shop_system.constants.ShopPaymentConstant;
+import com.sz.admin.shop_system.enums.ShopOrderCustomizationStatusEnum;
 import com.sz.admin.shop_system.enums.ShopOrderStatusEnum;
 import com.sz.admin.shop_system.mapper.ShopExpressInfoMapper;
 import com.sz.admin.shop_system.mapper.ShopExpressTemplateMapper;
@@ -383,6 +384,7 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         assertOrderPending(order);
         long remainingSeconds = ensureOrderPaymentRemainingSeconds(order);
         CommonResponseEnum.INVALID.message("订单支付超时，已自动取消").assertTrue(remainingSeconds <= 0);
+        assertOrderCustomizationsReadyForPayment(order);
 
         BigDecimal payPrice = resolvePayPrice(order);
         CommonResponseEnum.INVALID.message("订单支付金额无效").assertTrue(payPrice.compareTo(BigDecimal.ZERO) < 0);
@@ -1802,6 +1804,9 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
             return Collections.emptyList();
         }
         List<ShopProductCartAndSkuVO> cartRows = mapper.selectOrderCartWithSku(cartIds, null, null);
+        if (cartRows == null || cartRows.isEmpty()) {
+            return Collections.emptyList();
+        }
         sortCartRowsByIds(cartRows, cartIds);
         return cartRows;
     }
@@ -2317,6 +2322,32 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
     private void assertSkuNotCustomizableForFlashSale(ShopProductAttrValue sku) {
         CommonResponseEnum.INVALID.message("客制化键盘不支持秒杀抢购，请通过商品详情页常规下单并上传图案")
                 .assertTrue(sku != null && Objects.equals(sku.getIsCustomizable(), 1));
+    }
+
+    private void assertOrderCustomizationsReadyForPayment(ShopOrder order) {
+        List<Long> cartIds = parseOrderCartIdsQuietly(order.getCartIds());
+        if (cartIds.isEmpty()) {
+            return;
+        }
+        List<ShopProductCartAndSkuVO> cartRows = fetchOrderCartRows(cartIds);
+        Set<Long> customizableCartIds = cartRows.stream()
+                .filter(row -> row != null && row.getId() != null && Objects.equals(row.getIsCustomizable(), 1))
+                .map(ShopProductCartAndSkuVO::getId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (customizableCartIds.isEmpty()) {
+            return;
+        }
+        List<ShopOrderCustomizationVO> existingRecords = safeListByOrderId(order.getId());
+        Set<Long> readyCartIds = existingRecords.stream()
+                .filter(Objects::nonNull)
+                .filter(record -> record.getCartId() != null
+                        && Objects.equals(record.getStatus(), ShopOrderCustomizationStatusEnum.PENDING_PAYMENT.getCode())
+                        && record.getCustomImageUrl() != null
+                        && !record.getCustomImageUrl().isBlank())
+                .map(ShopOrderCustomizationVO::getCartId)
+                .collect(Collectors.toSet());
+        CommonResponseEnum.INVALID.message("当前订单包含客制化商品，请先在确认订单页上传定制图案后再完成支付")
+                .assertTrue(!readyCartIds.containsAll(customizableCartIds));
     }
 
     private List<ShopOrderCustomization> validateAndBuildCustomizations(ShopOrder order,

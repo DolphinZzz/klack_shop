@@ -29,6 +29,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.net.URI;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.Collections;
@@ -56,6 +57,8 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
     private static final int MAX_FACTORY_ORDER_NO_LENGTH = 80;
     private static final int MAX_AUDIT_BY_NAME_LENGTH = 64;
     private static final String CUSTOM_KEYCAP_DIR_TAG = "custom_keycap";
+    private static final int ORDER_PAID_SUCCESS = 1;
+    private static final int ORDER_STATUS_PENDING_SHIPMENT = 0;
 
     private static final Set<String> ALLOWED_IMAGE_EXTENSIONS = Set.of("jpg", "jpeg", "png", "webp");
     private static final Set<String> ALLOWED_IMAGE_MIME_TYPES = Set.of("image/jpeg", "image/jpg", "image/png", "image/webp");
@@ -214,10 +217,8 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
         CommonResponseEnum.INVALID.message("当前定制状态不允许重传图案")
                 .assertTrue(!Objects.equals(record.getStatus(), ShopOrderCustomizationStatusEnum.REJECTED.getCode()));
 
-        ShopOrder order = loadOrder(record.getOrderId());
-        CommonResponseEnum.INVALID.message("订单不存在").assertTrue(!Objects.equals(order.getUid(), userId));
-        CommonResponseEnum.INVALID.message("仅已支付未发货订单允许重传定制图案")
-                .assertTrue(!Objects.equals(order.getPaid(), 1) || !Objects.equals(order.getStatus(), 0));
+        ShopOrder order = requirePaidUnshippedOrder(
+                record.getOrderId(), userId, "仅已支付未发货订单允许重传定制图案");
 
         ShopOrderCustomization updateEntity = copyRecordForUpdate(record);
         updateEntity.setCustomImageUrl(dto.getCustomImageUrl().trim());
@@ -276,9 +277,7 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
         CommonResponseEnum.INVALID.message("仅待审核确认状态的定制单可执行审核通过")
                 .assertTrue(!Objects.equals(record.getStatus(), ShopOrderCustomizationStatusEnum.PENDING_AUDIT.getCode()));
 
-        ShopOrder order = loadOrder(record.getOrderId());
-        CommonResponseEnum.INVALID.message("仅已支付未发货订单允许审核定制图案")
-                .assertTrue(!Objects.equals(order.getPaid(), 1) || !Objects.equals(order.getStatus(), 0));
+        ShopOrder order = requirePaidUnshippedOrder(record.getOrderId(), "仅已支付未发货订单允许审核定制图案");
 
         AdminIdentity admin = resolveCurrentAdmin();
         LocalDateTime now = LocalDateTime.now();
@@ -316,6 +315,8 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
         CommonResponseEnum.INVALID.message("仅待审核确认状态的定制单可执行驳回")
                 .assertTrue(!Objects.equals(record.getStatus(), ShopOrderCustomizationStatusEnum.PENDING_AUDIT.getCode()));
 
+        ShopOrder order = requirePaidUnshippedOrder(record.getOrderId(), "仅已支付未发货订单允许驳回定制图案");
+
         AdminIdentity admin = resolveCurrentAdmin();
         LocalDateTime now = LocalDateTime.now();
 
@@ -330,7 +331,7 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
         executeOptimisticTransition(record, ShopOrderCustomizationStatusEnum.PENDING_AUDIT.getCode(), updateEntity,
                 "当前定制单状态已变更，请刷新后重试");
 
-        saveOrderStatusLog(record.getOrderId(), ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_REJECT,
+        saveOrderStatusLog(order.getId(), ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_REJECT,
                 String.format(ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_REJECT, rejectReason));
     }
 
@@ -350,6 +351,8 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
         ShopOrderCustomization record = requireActiveById(id);
         CommonResponseEnum.INVALID.message("仅厂家定制中状态的定制单允许更新厂家信息")
                 .assertTrue(!Objects.equals(record.getStatus(), ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode()));
+
+        requirePaidUnshippedOrder(record.getOrderId(), "仅已支付未发货订单允许更新厂家信息");
 
         ShopOrderCustomization updateEntity = copyRecordForUpdate(record);
         updateEntity.setFactoryName(factoryName);
@@ -371,6 +374,8 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
         CommonResponseEnum.INVALID.message("仅厂家定制中状态的定制单可标记制作完成")
                 .assertTrue(!Objects.equals(record.getStatus(), ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode()));
 
+        ShopOrder order = requirePaidUnshippedOrder(record.getOrderId(), "仅已支付未发货订单允许标记定制完成");
+
         ShopOrderCustomization updateEntity = copyRecordForUpdate(record);
         updateEntity.setStatus(ShopOrderCustomizationStatusEnum.COMPLETED.getCode());
         if (factoryRemark != null) {
@@ -381,7 +386,7 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
         executeOptimisticTransition(record, ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode(), updateEntity,
                 "当前定制单状态已变更，请刷新后重试");
 
-        saveOrderStatusLog(record.getOrderId(), ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_COMPLETE,
+        saveOrderStatusLog(order.getId(), ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_COMPLETE,
                 ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_COMPLETE);
     }
 
@@ -405,6 +410,21 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
         ShopOrder order = shopOrderMapper.selectOneById(orderId);
         CommonResponseEnum.INVALID.message("订单不存在")
                 .assertTrue(order == null || Integer.valueOf(1).equals(order.getIsDel()));
+        return order;
+    }
+
+    private ShopOrder requirePaidUnshippedOrder(Long orderId, String message) {
+        return requirePaidUnshippedOrder(orderId, null, message);
+    }
+
+    private ShopOrder requirePaidUnshippedOrder(Long orderId, Long expectedUid, String message) {
+        ShopOrder order = loadOrder(orderId);
+        if (expectedUid != null) {
+            CommonResponseEnum.INVALID.message("订单不存在").assertTrue(!Objects.equals(order.getUid(), expectedUid));
+        }
+        CommonResponseEnum.INVALID.message(message)
+                .assertTrue(!Objects.equals(order.getPaid(), ORDER_PAID_SUCCESS)
+                        || !Objects.equals(order.getStatus(), ORDER_STATUS_PENDING_SHIPMENT));
         return order;
     }
 
@@ -596,18 +616,32 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
     }
 
     private static boolean isSafeImageUrl(String trimmedUrl) {
+        if (trimmedUrl == null || trimmedUrl.isEmpty()) {
+            return false;
+        }
         for (int i = 0; i < trimmedUrl.length(); i++) {
-            if (trimmedUrl.charAt(i) < 32) {
+            char ch = trimmedUrl.charAt(i);
+            if (ch <= 0x20 || ch == 0x7F || Character.isWhitespace(ch)) {
                 return false;
             }
         }
-        if (trimmedUrl.startsWith("http://")) {
-            return trimmedUrl.length() > "http://".length();
+        if (trimmedUrl.startsWith("/")) {
+            return trimmedUrl.length() > 1
+                    && !trimmedUrl.startsWith("//")
+                    && !trimmedUrl.startsWith("/\\");
         }
-        if (trimmedUrl.startsWith("https://")) {
-            return trimmedUrl.length() > "https://".length();
+        try {
+            URI uri = URI.create(trimmedUrl);
+            String scheme = uri.getScheme();
+            if (scheme == null
+                    || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+                return false;
+            }
+            String host = uri.getHost();
+            return host != null && !host.isBlank();
+        } catch (IllegalArgumentException ex) {
+            return false;
         }
-        return trimmedUrl.startsWith("/") && !trimmedUrl.startsWith("//") && trimmedUrl.length() > 1;
     }
 
     private static String validateRequiredText(String raw, int maxLen, String blankMsg, String tooLongMsg) {
