@@ -15,6 +15,7 @@ import { useCartStore } from '@/stores/modules/cart';
 import UserCenterScaffold from '@/components/UserCenterScaffold.vue';
 import ProductPager from '@/components/ProductPager.vue';
 import { showConfirmDialog } from '@/utils/confirm';
+import { getCustomizationStatusTagType } from '@/utils/customization';
 
 const route = useRoute();
 const router = useRouter();
@@ -274,6 +275,16 @@ onMounted(async () => {
               <span class="type-badge kc-mono">
                 {{ order.orderTypeLabel || (Number(order.orderType || 0) === 1 ? '闪购' : '常规') }}
               </span>
+              <span v-if="order.hasCustomization" class="custom-badge">客制化</span>
+              <el-tag
+                v-if="order.hasCustomization && order.customizationSummaryText"
+                size="small"
+                :type="getCustomizationStatusTagType(order.customizationSummaryStatus)"
+                effect="light"
+                round
+              >
+                {{ order.customizationSummaryText }}
+              </el-tag>
               <span class="meta-text kc-mono">{{ formatDateTime(order.createTime) }}</span>
               <span class="meta-text kc-mono">NO. {{ order.orderNo }}</span>
             </div>
@@ -456,6 +467,15 @@ onMounted(async () => {
   background: var(--kc-surface);
   color: var(--kc-text-secondary);
   font-size: 11px;
+}
+
+.custom-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--kc-accent-soft);
+  color: var(--kc-accent);
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .meta-text {

@@ -46,6 +46,7 @@ export interface ProductDetailSku {
   volume: number;
   isDel: boolean;
   isDefault: boolean;
+  isCustomizable?: number;
   attrValue: string;
 }
 

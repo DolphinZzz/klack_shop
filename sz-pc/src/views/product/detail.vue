@@ -144,6 +144,8 @@ const selectedSku = computed<ProductDetailSku | null>(() => {
   return skuEntryMap.value.get(normalizeSkuKey(selectedSkuKey.value))?.value || null;
 });
 
+const isSelectedSkuCustomizable = computed(() => Number(selectedSku.value?.isCustomizable ?? 0) === 1);
+
 const galleryImages = computed<string[]>(() => {
   const slider = productInfo.value?.sliderImage || '';
   const sliderImages = slider
@@ -617,6 +619,7 @@ onBeforeUnmount(() => {
             <div class="info-header">
               <div class="badge-row">
                 <span class="studio-badge kc-mono">KLACKCRAFT 严选</span>
+                <span v-if="isSelectedSkuCustomizable" class="custom-badge">支持图案客制化</span>
                 <span class="spec-tag" v-for="item in keywordList.slice(0, 3)" :key="item">{{ item }}</span>
               </div>
               <h1 class="product-title">{{ productInfo.productName }}</h1>
@@ -695,6 +698,11 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
               </div>
+            </div>
+
+            <div v-if="isSelectedSkuCustomizable" class="custom-hint-box">
+              <span class="custom-hint-tag">支持图案客制化</span>
+              <p class="custom-hint-text">此规格支持自定义键帽图案，请在确认下单页上传设计图片</p>
             </div>
 
             <div class="qty-row">
@@ -940,6 +948,43 @@ onBeforeUnmount(() => {
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.06em;
+}
+
+.custom-badge {
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--kc-accent-soft);
+  color: var(--kc-accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.custom-hint-box {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--kc-accent-soft);
+  border: 1px solid rgba(255, 77, 0, 0.2);
+}
+
+.custom-hint-tag {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--kc-accent);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.custom-hint-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--kc-text);
+  line-height: 1.5;
 }
 
 .spec-tag {

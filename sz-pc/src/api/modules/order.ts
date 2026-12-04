@@ -1,5 +1,6 @@
 ﻿import { http } from '@/request/http';
 import type { PageQuery, PageResult } from '@/api/types';
+import type { UploadResult } from '@/api/modules/user';
 
 export interface PreOrderCreateParams {
   shoppingCartIds: number[];
@@ -16,6 +17,7 @@ export interface PreOrderItem {
   price?: number | string;
   postage?: number | string;
   cartNum: number;
+  isCustomizable?: number;
 }
 
 export interface PreOrderCouponItem {
@@ -54,11 +56,48 @@ export interface PreOrderRecalculateParams {
   userCouponId?: number;
 }
 
+export interface OrderCustomizationInput {
+  cartId: number;
+  customImageUrl: string;
+  customRemark?: string;
+}
+
+export interface OrderCustomizationItem {
+  id: number;
+  customNo: string;
+  orderId?: number;
+  orderNo?: string;
+  cartId: number;
+  productId: number;
+  skuId: number;
+  productName: string;
+  skuName: string;
+  quantity: number;
+  customImageUrl: string;
+  customRemark?: string | null;
+  status: number;
+  statusText: string;
+  rejectReason?: string | null;
+  auditRemark?: string | null;
+  auditTime?: string | null;
+  factoryName?: string | null;
+  factoryOrderNo?: string | null;
+  factoryRemark?: string | null;
+  productionStartTime?: string | null;
+  productionFinishTime?: string | null;
+}
+
+export interface OrderCustomizationReuploadParams {
+  customImageUrl: string;
+  customRemark?: string;
+}
+
 export interface OrderCreateParams {
   addressId: string;
   isUseIntegral?: boolean;
   platUserCouponId?: number;
   preOrderNo: string;
+  customizations?: OrderCustomizationInput[];
 }
 
 export interface OrderCreateResult {
@@ -137,6 +176,9 @@ export interface UserOrderItem {
   afterSaleId?: number;
   afterSaleStatus?: number;
   afterSaleStatusText?: string;
+  hasCustomization?: boolean;
+  customizationSummaryStatus?: number | null;
+  customizationSummaryText?: string | null;
   orderInfoList: UserOrderProduct[];
 }
 
@@ -158,6 +200,7 @@ export interface UserOrderDetail extends UserOrderItem {
   expressNo?: string;
   expressName?: string;
   orderStatusList?: UserOrderStatusLog[];
+  customizationList?: OrderCustomizationItem[];
 }
 
 export interface UserOrderEvaluateParams {
@@ -234,6 +277,16 @@ export const getUserCommentListApi = (params: UserCommentListQuery) => {
 
 export const deleteUserOrderApi = (orderNo: string) => {
   return http.delete<void>(`/client/shopOrder/order/${orderNo}`);
+};
+
+export const uploadCustomizationImageApi = (file: File) => {
+  const formData = new FormData();
+  formData.append('file', file);
+  return http.upload<UploadResult>('/client/shopOrder/customization/upload', formData);
+};
+
+export const reuploadOrderCustomizationApi = (id: number, data: OrderCustomizationReuploadParams) => {
+  return http.post<void>(`/client/shopOrder/customization/${id}/reupload`, data);
 };
 
 

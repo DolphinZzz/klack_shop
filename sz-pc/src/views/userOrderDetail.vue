@@ -1,19 +1,30 @@
 ﻿<script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ElMessage } from 'element-plus';
+import { ElMessage, type UploadProps, type UploadRequestOptions } from 'element-plus';
 import {
   confirmUserOrderReceiptApi,
   createCartItemApi,
   deleteUserOrderApi,
   getUserOrderDetailApi,
+  reuploadOrderCustomizationApi,
   submitUserOrderEvaluateApi,
+  uploadCustomizationImageApi,
+  type OrderCustomizationItem,
   type UserOrderDetail,
   type UserOrderEvaluateParams
 } from '@/api';
 import { useCartStore } from '@/stores/modules/cart';
 import UserCenterScaffold from '@/components/UserCenterScaffold.vue';
 import { showConfirmDialog } from '@/utils/confirm';
+import {
+  CUSTOMIZATION_ACCEPT,
+  CUSTOMIZATION_MAX_REMARK_LENGTH,
+  getCustomizationStatusLabel,
+  getCustomizationStatusTagType,
+  normalizeCustomizationRemark,
+  validateCustomizationImageFile
+} from '@/utils/customization';
 
 const route = useRoute();
 const router = useRouter();
@@ -33,6 +44,17 @@ const evaluateForm = ref<UserOrderEvaluateParams>({
   score: 5,
   content: ''
 });
+
+type ReuploadDraft = {
+  customImageUrl: string;
+  customRemark: string;
+  uploading: boolean;
+  submitting: boolean;
+};
+
+const reuploadDrafts = reactive<Record<number, ReuploadDraft>>({});
+
+const customizationList = computed<OrderCustomizationItem[]>(() => detailOrder.value?.customizationList || []);
 
 const currentOrderNo = computed(() => {
   const raw = route.query.orderNo;
@@ -107,6 +129,101 @@ function goPay(orderNo: string) {
   router.push({ path: '/order_payment', query: { orderNo } });
 }
 
+function resetReuploadDrafts(list: OrderCustomizationItem[]) {
+  Object.keys(reuploadDrafts).forEach(key => {
+    delete reuploadDrafts[Number(key)];
+  });
+  list.forEach(item => {
+    if (item.status === 2) {
+      reuploadDrafts[item.id] = {
+        customImageUrl: '',
+        customRemark: item.customRemark || '',
+        uploading: false,
+        submitting: false
+      };
+    }
+  });
+}
+
+function ensureReuploadDraft(item: OrderCustomizationItem): ReuploadDraft {
+  if (!reuploadDrafts[item.id]) {
+    reuploadDrafts[item.id] = {
+      customImageUrl: '',
+      customRemark: item.customRemark || '',
+      uploading: false,
+      submitting: false
+    };
+  }
+  return reuploadDrafts[item.id];
+}
+
+function canReuploadItem(item: OrderCustomizationItem) {
+  const order = detailOrder.value;
+  if (!order) return false;
+  return item.status === 2 && Number(order.paid ?? 0) === 1 && Number(order.status ?? -1) === 0;
+}
+
+const beforeReuploadImage: UploadProps['beforeUpload'] = rawFile => {
+  const errorMessage = validateCustomizationImageFile(rawFile);
+  if (errorMessage) {
+    ElMessage.warning(errorMessage);
+    return false;
+  }
+  return true;
+};
+
+async function handleReuploadImageUpload(item: OrderCustomizationItem, options: UploadRequestOptions) {
+  const draft = ensureReuploadDraft(item);
+  draft.uploading = true;
+  try {
+    const res = await uploadCustomizationImageApi(options.file as File);
+    const url = (res.data?.url || '').trim();
+    if (!url) {
+      ElMessage.error('图片上传失败，未获取到文件地址');
+      options.onError(new Error('missing upload url') as Parameters<UploadRequestOptions['onError']>[0]);
+      return;
+    }
+    draft.customImageUrl = url;
+    ElMessage.success('新图案上传成功');
+    options.onSuccess(res.data);
+  } catch (error) {
+    options.onError(error as Parameters<UploadRequestOptions['onError']>[0]);
+  } finally {
+    draft.uploading = false;
+  }
+}
+
+function clearReuploadImage(item: OrderCustomizationItem) {
+  const draft = ensureReuploadDraft(item);
+  draft.customImageUrl = '';
+}
+
+async function submitReupload(item: OrderCustomizationItem) {
+  if (!canReuploadItem(item)) return;
+  const draft = ensureReuploadDraft(item);
+  if (draft.uploading) {
+    ElMessage.warning('新图案正在上传中，请稍候');
+    return;
+  }
+  const imageUrl = draft.customImageUrl.trim();
+  if (!imageUrl) {
+    ElMessage.warning('请先上传新的定制图案');
+    return;
+  }
+
+  draft.submitting = true;
+  try {
+    await reuploadOrderCustomizationApi(item.id, {
+      customImageUrl: imageUrl,
+      customRemark: normalizeCustomizationRemark(draft.customRemark)
+    });
+    ElMessage.success('已重新提交定制图案，请等待审核');
+    await loadOrderDetail();
+  } finally {
+    draft.submitting = false;
+  }
+}
+
 async function loadOrderDetail() {
   const orderNo = currentOrderNo.value;
   if (!orderNo) {
@@ -116,9 +233,11 @@ async function loadOrderDetail() {
   }
 
   loading.value = true;
+  resetReuploadDrafts([]);
   try {
     const res = await getUserOrderDetailApi(orderNo);
     detailOrder.value = res.data || null;
+    resetReuploadDrafts(detailOrder.value?.customizationList || []);
   } finally {
     loading.value = false;
   }
@@ -296,6 +415,175 @@ onMounted(async () => {
               <span class="kc-mono">×{{ item.cartNum || 0 }}</span>
               <strong class="kc-mono goods-sub">¥{{ formatPrice(calcItemTotal(item.price, item.cartNum)) }}</strong>
             </div>
+          </div>
+        </section>
+
+        <section v-if="customizationList.length" class="info-block custom-section">
+          <div class="custom-section-head">
+            <h3>客制化图案与制作进度</h3>
+            <div class="custom-section-meta">
+              <el-tag
+                v-if="detailOrder.customizationSummaryText"
+                size="small"
+                :type="getCustomizationStatusTagType(detailOrder.customizationSummaryStatus)"
+                effect="light"
+                round
+              >
+                {{ detailOrder.customizationSummaryText }}
+              </el-tag>
+              <span class="custom-count kc-mono">{{ customizationList.length }} 项定制</span>
+            </div>
+          </div>
+
+          <div class="custom-item-list">
+            <article v-for="item in customizationList" :key="item.id" class="custom-item-card">
+              <div class="custom-item-head">
+                <div class="custom-item-title">
+                  <strong>{{ item.productName || '-' }}</strong>
+                  <span class="custom-item-sku kc-mono">{{ item.skuName || '标准配置' }} × {{ item.quantity || 1 }}</span>
+                  <span class="custom-item-no kc-mono">定制单号：{{ item.customNo }}</span>
+                </div>
+                <el-tag :type="getCustomizationStatusTagType(item.status)" effect="light" round>
+                  {{ getCustomizationStatusLabel(item.status, item.statusText) }}
+                </el-tag>
+              </div>
+
+              <el-alert
+                v-if="item.status === 2"
+                class="custom-reject-alert"
+                type="error"
+                :closable="false"
+                show-icon
+                title="图案审核驳回，请重新上传"
+                :description="item.rejectReason || '请按要求调整图案后重新提交审核'"
+              />
+
+              <div class="custom-item-body">
+                <div class="custom-image-col">
+                  <el-image
+                    v-if="item.customImageUrl"
+                    class="custom-item-img"
+                    :src="item.customImageUrl"
+                    :preview-src-list="[item.customImageUrl]"
+                    fit="cover"
+                    preview-teleported
+                  />
+                  <span class="custom-image-tip">点击图案可放大预览</span>
+                </div>
+
+                <div class="custom-meta-col">
+                  <div class="kv-row">
+                    <span>定制备注</span>
+                    <strong>{{ item.customRemark || '无' }}</strong>
+                  </div>
+                  <div v-if="item.factoryName" class="kv-row">
+                    <span>对接厂家</span>
+                    <strong>{{ item.factoryName }}</strong>
+                  </div>
+                  <div v-if="item.factoryOrderNo" class="kv-row">
+                    <span>厂家单号</span>
+                    <strong class="kc-mono">{{ item.factoryOrderNo }}</strong>
+                  </div>
+                  <div v-if="item.auditTime" class="kv-row">
+                    <span>审核时间</span>
+                    <strong class="kc-mono">{{ formatDateTime(item.auditTime) }}</strong>
+                  </div>
+                  <div v-if="item.productionStartTime" class="kv-row">
+                    <span>投产时间</span>
+                    <strong class="kc-mono">{{ formatDateTime(item.productionStartTime) }}</strong>
+                  </div>
+                  <div v-if="item.productionFinishTime" class="kv-row">
+                    <span>完工时间</span>
+                    <strong class="kc-mono">{{ formatDateTime(item.productionFinishTime) }}</strong>
+                  </div>
+                  <div v-if="item.factoryRemark" class="kv-row">
+                    <span>制作说明</span>
+                    <strong>{{ item.factoryRemark }}</strong>
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="canReuploadItem(item)" class="reupload-panel">
+                <div class="reupload-head">
+                  <strong>重新上传图案</strong>
+                  <span class="kc-mono">JPG / JPEG / PNG / WEBP · ≤ 10MB</span>
+                </div>
+
+                <div class="reupload-body">
+                  <div class="reupload-upload-col">
+                    <div v-if="ensureReuploadDraft(item).customImageUrl" class="reupload-preview-box">
+                      <el-image
+                        class="reupload-preview-img"
+                        :src="ensureReuploadDraft(item).customImageUrl"
+                        :preview-src-list="[ensureReuploadDraft(item).customImageUrl]"
+                        fit="cover"
+                        preview-teleported
+                      />
+                      <div class="reupload-preview-actions">
+                        <el-upload
+                          action="#"
+                          :show-file-list="false"
+                          :disabled="ensureReuploadDraft(item).uploading || ensureReuploadDraft(item).submitting"
+                          :accept="CUSTOMIZATION_ACCEPT"
+                          :before-upload="beforeReuploadImage"
+                          :http-request="(opts: UploadRequestOptions) => handleReuploadImageUpload(item, opts)"
+                        >
+                          <el-button size="small" :loading="ensureReuploadDraft(item).uploading">替换新图</el-button>
+                        </el-upload>
+                        <el-button
+                          size="small"
+                          type="danger"
+                          plain
+                          :disabled="ensureReuploadDraft(item).uploading || ensureReuploadDraft(item).submitting"
+                          @click="clearReuploadImage(item)"
+                        >
+                          清除
+                        </el-button>
+                      </div>
+                    </div>
+
+                    <el-upload
+                      v-else
+                      class="reupload-uploader"
+                      action="#"
+                      :show-file-list="false"
+                      :disabled="ensureReuploadDraft(item).uploading || ensureReuploadDraft(item).submitting"
+                      :accept="CUSTOMIZATION_ACCEPT"
+                      :before-upload="beforeReuploadImage"
+                      :http-request="(opts: UploadRequestOptions) => handleReuploadImageUpload(item, opts)"
+                    >
+                      <div class="reupload-empty">
+                        <el-icon class="reupload-empty-icon"><Plus /></el-icon>
+                        <span>{{ ensureReuploadDraft(item).uploading ? '新图案上传中...' : '点击上传新图案' }}</span>
+                      </div>
+                    </el-upload>
+                  </div>
+
+                  <div class="reupload-form-col">
+                    <el-input
+                      v-model="ensureReuploadDraft(item).customRemark"
+                      type="textarea"
+                      :rows="3"
+                      :maxlength="CUSTOMIZATION_MAX_REMARK_LENGTH"
+                      show-word-limit
+                      :disabled="ensureReuploadDraft(item).submitting"
+                      placeholder="选填：更新定制备注说明（最多 500 字）"
+                    />
+                    <div class="reupload-submit-row">
+                      <el-button
+                        type="danger"
+                        size="small"
+                        :loading="ensureReuploadDraft(item).submitting"
+                        :disabled="!ensureReuploadDraft(item).customImageUrl.trim() || ensureReuploadDraft(item).uploading"
+                        @click="submitReupload(item)"
+                      >
+                        提交重传
+                      </el-button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </article>
           </div>
         </section>
 
@@ -639,6 +927,213 @@ onMounted(async () => {
   color: var(--kc-text);
 }
 
+.custom-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.custom-section-head h3 {
+  margin: 0;
+}
+
+.custom-section-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.custom-count {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--kc-surface);
+  font-size: 11px;
+  color: var(--kc-text-muted);
+}
+
+.custom-item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.custom-item-card {
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: var(--kc-surface);
+  box-shadow: var(--kc-shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.custom-item-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.custom-item-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.custom-item-title strong {
+  font-size: 14px;
+  color: var(--kc-text);
+}
+
+.custom-item-sku,
+.custom-item-no {
+  font-size: 12px;
+  color: var(--kc-text-muted);
+}
+
+.custom-reject-alert {
+  border-radius: 12px;
+}
+
+.custom-item-body {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.custom-image-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.custom-item-img {
+  width: 120px;
+  height: 120px;
+  border-radius: 12px;
+  outline: 1px solid oklch(0 0 0 / 0.08);
+  outline-offset: -1px;
+  cursor: zoom-in;
+}
+
+.custom-image-tip {
+  font-size: 11px;
+  color: var(--kc-text-muted);
+}
+
+.custom-meta-col {
+  min-width: 0;
+}
+
+.reupload-panel {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--kc-surface-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.reupload-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.reupload-head strong {
+  font-size: 13px;
+  color: var(--kc-text);
+}
+
+.reupload-head span {
+  font-size: 11px;
+  color: var(--kc-text-muted);
+}
+
+.reupload-body {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.reupload-uploader :deep(.el-upload) {
+  width: 100%;
+}
+
+.reupload-empty {
+  width: 100%;
+  min-height: 98px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px dashed #d3d7e0;
+  background: var(--kc-surface);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--kc-text-secondary);
+  cursor: pointer;
+}
+
+.reupload-empty:hover {
+  border-color: var(--kc-accent);
+  color: var(--kc-accent);
+}
+
+.reupload-empty-icon {
+  font-size: 18px;
+}
+
+.reupload-preview-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.reupload-preview-img {
+  width: 96px;
+  height: 96px;
+  border-radius: 12px;
+  outline: 1px solid oklch(0 0 0 / 0.08);
+  outline-offset: -1px;
+  flex-shrink: 0;
+  cursor: zoom-in;
+}
+
+.reupload-preview-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reupload-preview-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.reupload-form-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.reupload-submit-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
 @media (hover: hover) {
   .goods-name:hover {
     color: var(--kc-accent);
@@ -665,6 +1160,11 @@ onMounted(async () => {
   }
 
   .goods-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .custom-item-body,
+  .reupload-body {
     grid-template-columns: 1fr;
   }
 }
