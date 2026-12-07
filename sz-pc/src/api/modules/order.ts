@@ -65,6 +65,7 @@ export interface OrderCustomizationInput {
 export interface OrderCustomizationItem {
   id: number;
   customNo: string;
+  workOrderNo?: string | null;
   orderId?: number;
   orderNo?: string;
   cartId: number;
@@ -83,6 +84,8 @@ export interface OrderCustomizationItem {
   factoryName?: string | null;
   factoryOrderNo?: string | null;
   factoryRemark?: string | null;
+  returnShipTime?: string | null;
+  warehouseReceiveTime?: string | null;
   productionStartTime?: string | null;
   productionFinishTime?: string | null;
 }

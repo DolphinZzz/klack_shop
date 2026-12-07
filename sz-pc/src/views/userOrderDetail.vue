@@ -86,7 +86,7 @@ function formatPrice(value?: string | number | null) {
   return Number(value || 0).toFixed(2);
 }
 
-function formatDateTime(value?: string) {
+function formatDateTime(value?: string | null) {
   if (!value) return '-';
   return value.replace('T', ' ');
 }
@@ -476,29 +476,25 @@ onMounted(async () => {
                     <span>定制备注</span>
                     <strong>{{ item.customRemark || '无' }}</strong>
                   </div>
-                  <div v-if="item.factoryName" class="kv-row">
-                    <span>对接厂家</span>
-                    <strong>{{ item.factoryName }}</strong>
-                  </div>
-                  <div v-if="item.factoryOrderNo" class="kv-row">
-                    <span>厂家单号</span>
-                    <strong class="kc-mono">{{ item.factoryOrderNo }}</strong>
+                  <div v-if="item.workOrderNo" class="kv-row">
+                    <span>工单号</span>
+                    <strong class="kc-mono">{{ item.workOrderNo }}</strong>
                   </div>
                   <div v-if="item.auditTime" class="kv-row">
                     <span>审核时间</span>
                     <strong class="kc-mono">{{ formatDateTime(item.auditTime) }}</strong>
                   </div>
                   <div v-if="item.productionStartTime" class="kv-row">
-                    <span>投产时间</span>
+                    <span>工单派发</span>
                     <strong class="kc-mono">{{ formatDateTime(item.productionStartTime) }}</strong>
                   </div>
-                  <div v-if="item.productionFinishTime" class="kv-row">
-                    <span>完工时间</span>
-                    <strong class="kc-mono">{{ formatDateTime(item.productionFinishTime) }}</strong>
+                  <div v-if="item.returnShipTime" class="kv-row">
+                    <span>键帽寄回</span>
+                    <strong class="kc-mono">{{ formatDateTime(item.returnShipTime) }}</strong>
                   </div>
-                  <div v-if="item.factoryRemark" class="kv-row">
-                    <span>制作说明</span>
-                    <strong>{{ item.factoryRemark }}</strong>
+                  <div v-if="item.warehouseReceiveTime || item.productionFinishTime" class="kv-row">
+                    <span>签收组装</span>
+                    <strong class="kc-mono">{{ formatDateTime(item.warehouseReceiveTime || item.productionFinishTime) }}</strong>
                   </div>
                 </div>
               </div>

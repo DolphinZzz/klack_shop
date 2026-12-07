@@ -9,8 +9,9 @@ const STATUS_LABEL_MAP: Record<number, string> = {
   0: '待支付',
   1: '待审核确认',
   2: '审核驳回待重传',
-  3: '厂家定制中',
-  4: '制作完成',
+  3: '定制键帽生产中',
+  6: '键帽已寄回仓库待组装',
+  4: '定制键帽已组装完成',
   5: '已取消'
 };
 
@@ -21,6 +22,7 @@ const STATUS_TAG_TYPE_MAP: Record<number, CustomizationTagType> = {
   1: 'warning',
   2: 'danger',
   3: 'primary',
+  6: 'primary',
   4: 'success',
   5: 'info'
 };
