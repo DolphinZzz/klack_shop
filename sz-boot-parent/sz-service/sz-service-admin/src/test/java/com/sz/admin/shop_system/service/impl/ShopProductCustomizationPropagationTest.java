@@ -1,12 +1,14 @@
 package com.sz.admin.shop_system.service.impl;
 
 import com.sz.admin.shop_system.constants.ShopOrderStatusConstant;
+import com.sz.admin.shop_system.enums.ShopOrderCustomizationStatusEnum;
 import com.sz.admin.shop_system.mapper.ShopProductAttrMapper;
 import com.sz.admin.shop_system.mapper.ShopProductAttrValueMapper;
 import com.sz.admin.shop_system.mapper.ShopProductMapper;
 import com.sz.admin.shop_system.pojo.dto.ShopProductAttrDTO;
 import com.sz.admin.shop_system.pojo.dto.ShopProductDTO;
 import com.sz.admin.shop_system.pojo.page.ProductDetailResponse;
+import com.sz.admin.shop_system.pojo.po.ShopOrderCustomization;
 import com.sz.admin.shop_system.pojo.po.ShopProduct;
 import com.sz.admin.shop_system.pojo.po.ShopProductAttr;
 import com.sz.admin.shop_system.pojo.po.ShopProductAttrValue;
@@ -27,6 +29,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -215,5 +218,59 @@ class ShopProductCustomizationPropagationTest {
         assertNotNull(ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_APPROVE);
         assertNotNull(ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_REJECT);
         assertNotNull(ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_COMPLETE);
+    }
+
+    @Test
+    void workOrderGeneratorEnumConstantsAndPoFieldsShouldMatchSpec() {
+        String workOrderNo = SerialNumberGenerator.generateWorkOrderNo();
+        assertNotNull(workOrderNo);
+        assertTrue(workOrderNo.startsWith("GD"), "workOrderNo should start with GD");
+        assertTrue(workOrderNo.length() <= 40, "workOrderNo length should fit varchar(40)");
+
+        assertEquals(ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED,
+                ShopOrderCustomizationStatusEnum.fromCode(6));
+        assertEquals(6, ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode());
+        assertEquals("键帽工单生产中", ShopOrderCustomizationStatusEnum.getDesc(3));
+        assertEquals("键帽已寄回待签收", ShopOrderCustomizationStatusEnum.getDesc(6));
+        assertEquals("已签收并组装完成", ShopOrderCustomizationStatusEnum.getDesc(4));
+        assertEquals("定制键帽生产中", ShopOrderCustomizationStatusEnum.getFrontDesc(3));
+        assertEquals("键帽已寄回仓库待组装", ShopOrderCustomizationStatusEnum.getFrontDesc(6));
+        assertEquals("定制键帽已组装完成", ShopOrderCustomizationStatusEnum.getFrontDesc(4));
+        assertEquals("-", ShopOrderCustomizationStatusEnum.getFrontDesc(null));
+        assertEquals("-", ShopOrderCustomizationStatusEnum.getFrontDesc(999));
+
+        assertEquals("custom_keycap_shipped", ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_KEYCAP_SHIPPED);
+        assertEquals("custom_rework", ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_REWORK);
+        assertEquals("定制键帽已由厂家寄回仓库（物流：%s）",
+                ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_KEYCAP_SHIPPED);
+        assertEquals("仓库验收定制键帽不合格，已退回厂家重做：%s",
+                ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_REWORK);
+        assertEquals("客制化图案审核通过，已生成键帽工单[%s]派发厂家：%s",
+                ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_APPROVE);
+        assertEquals("仓库已签收定制键帽并完成键盘组装，订单可安排整机发货",
+                ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_COMPLETE);
+
+        LocalDateTime now = LocalDateTime.now();
+        ShopOrderCustomization po = new ShopOrderCustomization()
+                .setWorkOrderNo(workOrderNo)
+                .setFactoryContact("张工 13800001111")
+                .setWarehouseReturnAddress("深圳市宝安区XX仓库1号门 李仓管 13900002222")
+                .setReturnExpressCompany("顺丰速运")
+                .setReturnTrackingNo("SF1234567890")
+                .setReturnShipTime(now)
+                .setWarehouseReceiveBy(1001L)
+                .setWarehouseReceiveByName("李仓管")
+                .setWarehouseReceiveTime(now)
+                .setWarehouseRemark("键帽色差检验合格，已组装完成");
+        assertEquals(workOrderNo, po.getWorkOrderNo());
+        assertEquals("张工 13800001111", po.getFactoryContact());
+        assertEquals("深圳市宝安区XX仓库1号门 李仓管 13900002222", po.getWarehouseReturnAddress());
+        assertEquals("顺丰速运", po.getReturnExpressCompany());
+        assertEquals("SF1234567890", po.getReturnTrackingNo());
+        assertEquals(now, po.getReturnShipTime());
+        assertEquals(1001L, po.getWarehouseReceiveBy());
+        assertEquals("李仓管", po.getWarehouseReceiveByName());
+        assertEquals(now, po.getWarehouseReceiveTime());
+        assertEquals("键帽色差检验合格，已组装完成", po.getWarehouseRemark());
     }
 }

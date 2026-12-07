@@ -28,6 +28,9 @@ public class ShopOrderCustomization implements Serializable {
     @Schema(description = "定制单号")
     private String customNo;
 
+    @Schema(description = "键帽生产工单号")
+    private String workOrderNo;
+
     @Schema(description = "订单ID")
     private Long orderId;
 
@@ -61,7 +64,7 @@ public class ShopOrderCustomization implements Serializable {
     @Schema(description = "客户定制需求备注")
     private String customRemark;
 
-    @Schema(description = "状态：0待支付 1待审核确认 2审核驳回 3厂家定制中 4制作完成 5已取消")
+    @Schema(description = "状态：0待支付 1待审核确认 2审核驳回待重传 3键帽工单生产中 4已签收并组装完成 5已取消 6键帽已寄回待签收")
     private Integer status;
 
     @Schema(description = "审核驳回原因")
@@ -82,11 +85,38 @@ public class ShopOrderCustomization implements Serializable {
     @Schema(description = "对接定制厂家名称")
     private String factoryName;
 
+    @Schema(description = "定制厂家联系人及联系电话")
+    private String factoryContact;
+
     @Schema(description = "厂家外部生产单号")
     private String factoryOrderNo;
 
     @Schema(description = "厂家对接/生产备注")
     private String factoryRemark;
+
+    @Schema(description = "我方仓库键帽回寄收件地址")
+    private String warehouseReturnAddress;
+
+    @Schema(description = "厂家寄回键帽的物流公司")
+    private String returnExpressCompany;
+
+    @Schema(description = "厂家寄回键帽的运单号")
+    private String returnTrackingNo;
+
+    @Schema(description = "登记厂家寄出键帽时间")
+    private LocalDateTime returnShipTime;
+
+    @Schema(description = "仓库签收/验收/组装操作管理员ID")
+    private Long warehouseReceiveBy;
+
+    @Schema(description = "仓库签收/验收/组装操作管理员名称")
+    private String warehouseReceiveByName;
+
+    @Schema(description = "仓库签收并组装完成时间")
+    private LocalDateTime warehouseReceiveTime;
+
+    @Schema(description = "仓库签收验货、组装或退回重做说明")
+    private String warehouseRemark;
 
     @Schema(description = "派发厂家开始生产时间")
     private LocalDateTime productionStartTime;

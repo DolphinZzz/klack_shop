@@ -66,6 +66,14 @@ public class SerialNumberGenerator {
     }
 
     /**
+     * 生成键帽生产工单号
+     * 示例: GD20261208152301000100000112
+     */
+    public static String generateWorkOrderNo() {
+        return generateSerialNumber("GD");
+    }
+
+    /**
      * 通用序列号生成方法
      * @param prefix 前缀(如ORDER, TRANS等)
      */

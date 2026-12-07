@@ -29,6 +29,8 @@ public final class ShopOrderStatusConstant {
     public static final String CHANGE_TYPE_CUSTOM_REUPLOAD = "custom_reupload";
     public static final String CHANGE_TYPE_CUSTOM_APPROVE = "custom_approve";
     public static final String CHANGE_TYPE_CUSTOM_REJECT = "custom_reject";
+    public static final String CHANGE_TYPE_CUSTOM_KEYCAP_SHIPPED = "custom_keycap_shipped";
+    public static final String CHANGE_TYPE_CUSTOM_REWORK = "custom_rework";
     public static final String CHANGE_TYPE_CUSTOM_COMPLETE = "custom_complete";
 
     public static final String CHANGE_MESSAGE_CREATE_ORDER = "订单生成";
@@ -50,7 +52,9 @@ public final class ShopOrderStatusConstant {
     public static final String CHANGE_MESSAGE_AFTER_SALE_REFUND = "售后退款完成";
     public static final String CHANGE_MESSAGE_CUSTOM_SUBMIT = "已提交客制化键帽图案，等待支付后确认";
     public static final String CHANGE_MESSAGE_CUSTOM_REUPLOAD = "用户已重新上传客制化图案，等待审核";
-    public static final String CHANGE_MESSAGE_CUSTOM_APPROVE = "客制化图案审核通过，已派发厂家：%s";
+    public static final String CHANGE_MESSAGE_CUSTOM_APPROVE = "客制化图案审核通过，已生成键帽工单[%s]派发厂家：%s";
     public static final String CHANGE_MESSAGE_CUSTOM_REJECT = "客制化图案审核驳回，原因：%s";
-    public static final String CHANGE_MESSAGE_CUSTOM_COMPLETE = "定制厂家已完成制作，订单可安排发货";
+    public static final String CHANGE_MESSAGE_CUSTOM_KEYCAP_SHIPPED = "定制键帽已由厂家寄回仓库（物流：%s）";
+    public static final String CHANGE_MESSAGE_CUSTOM_REWORK = "仓库验收定制键帽不合格，已退回厂家重做：%s";
+    public static final String CHANGE_MESSAGE_CUSTOM_COMPLETE = "仓库已签收定制键帽并完成键盘组装，订单可安排整机发货";
 }
