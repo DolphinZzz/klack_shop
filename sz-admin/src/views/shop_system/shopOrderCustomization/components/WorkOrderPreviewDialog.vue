@@ -1,6 +1,6 @@
 <template>
   <el-dialog v-model="visible" title="键帽生产工单" width="760px" destroy-on-close>
-    <div v-if="record" class="work-order-sheet">
+    <div v-if="record" ref="sheetContainerRef" class="work-order-sheet">
       <div class="sheet-header">
         <div class="sheet-title-wrap">
           <div class="sheet-title">键帽定制生产工单</div>
@@ -121,6 +121,7 @@ defineOptions({
 
 const visible = ref(false);
 const record = ref<ShopOrderCustomizationRow | null>(null);
+const sheetContainerRef = ref<HTMLElement | null>(null);
 
 const dispatchTimeText = computed(() => {
   if (!record.value) return '-';
@@ -147,6 +148,7 @@ const sanitizeImageUrl = (url?: string | null): string => {
 };
 
 const buildWorkOrderText = (row: ShopOrderCustomizationRow): string => {
+  const imageUrl = row.customImageUrl ? sanitizeImageUrl(row.customImageUrl) || row.customImageUrl : '';
   const lines = [
     '【键帽定制生产工单】',
     `工单号：${row.workOrderNo || '待生成'}`,
@@ -157,7 +159,7 @@ const buildWorkOrderText = (row: ShopOrderCustomizationRow): string => {
     `SKU 规格：${row.skuName || '-'}`,
     `定制数量：${row.quantity ?? 1}`,
     `买家定制要求：${row.customRemark || '无'}`,
-    row.customImageUrl ? `图案原图链接：${row.customImageUrl}` : '图案原图链接：-',
+    imageUrl ? `图案原图链接：${imageUrl}` : '图案原图链接：-',
     `对接厂家：${row.factoryName || '-'}`,
     `厂家联系人：${row.factoryContact || '-'}`,
     `厂家单号：${row.factoryOrderNo || '-'}`,
@@ -174,7 +176,8 @@ const copyWithTextareaFallback = (text: string): boolean => {
   textarea.setAttribute('readonly', 'true');
   textarea.style.position = 'fixed';
   textarea.style.left = '-9999px';
-  document.body.appendChild(textarea);
+  const container = sheetContainerRef.value || document.body;
+  container.appendChild(textarea);
   textarea.select();
   let ok = false;
   try {
@@ -292,6 +295,7 @@ const printWorkOrder = () => {
       border-radius: 4px;
       padding: 8px 10px;
       font-size: 13px;
+      white-space: pre-wrap;
       word-break: break-all;
     }
     .cell .label {
@@ -344,6 +348,7 @@ const printWorkOrder = () => {
     }
     .spec-list p {
       margin: 0 0 6px;
+      white-space: pre-wrap;
       word-break: break-word;
     }
     .spec-list .label {
@@ -380,6 +385,7 @@ const printWorkOrder = () => {
       font-size: 15px;
       font-weight: 700;
       color: #111827;
+      white-space: pre-wrap;
       word-break: break-word;
     }
     .return-note {
@@ -470,7 +476,7 @@ const printWorkOrder = () => {
 
   let printed = false;
   const triggerPrint = () => {
-    if (printed) return;
+    if (printed || win.closed) return;
     printed = true;
     win.focus();
     win.print();
@@ -559,6 +565,11 @@ defineExpose({
   color: #606266;
   font-size: 13px;
   word-break: break-word;
+}
+
+.factory-cell,
+.spec-row {
+  white-space: pre-wrap;
 }
 
 .meta-cell span,
@@ -665,6 +676,7 @@ defineExpose({
   font-weight: 600;
   color: #303133;
   line-height: 1.6;
+  white-space: pre-wrap;
   word-break: break-word;
 }
 

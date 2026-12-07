@@ -30,7 +30,7 @@
         <template v-if="showDeliverAction(row)">
           <el-tooltip
             v-if="isDeliverBlockedByCustomization(row)"
-            content="订单含客制化键盘，需在「定制订单管理」完成制作后才可发货"
+            content="订单含客制化键盘，需在「定制订单管理」完成签收并组装后才可发货"
             placement="top"
           >
             <span class="deliver-disabled-wrap">

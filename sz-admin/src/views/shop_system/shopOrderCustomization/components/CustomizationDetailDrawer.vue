@@ -127,7 +127,9 @@
             <div><span>回寄运单号：</span>{{ detailRecord.returnTrackingNo || '-' }}</div>
             <div><span>厂家寄出时间：</span>{{ formatCustomizationDateTime(detailRecord.returnShipTime) }}</div>
             <div><span>仓库签收人：</span>{{ detailRecord.warehouseReceiveByName || '-' }}</div>
-            <div><span>签收组装时间：</span>{{ formatCustomizationDateTime(detailRecord.warehouseReceiveTime) }}</div>
+            <div class="span-2">
+              <span>签收组装时间：</span>{{ formatCustomizationDateTime(detailRecord.warehouseReceiveTime) }}
+            </div>
             <div class="span-2"><span>仓库验收/组装备注：</span>{{ detailRecord.warehouseRemark || '-' }}</div>
           </div>
         </section>

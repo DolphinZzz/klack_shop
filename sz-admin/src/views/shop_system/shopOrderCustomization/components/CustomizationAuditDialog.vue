@@ -45,7 +45,11 @@
       show-icon
       class="complete-alert"
       title="确认已收到定制键帽并完成键盘组装后，若整单所有定制项均已完成，订单将解锁整机发货。"
-    />
+    >
+      <div v-if="currentRecord?.warehouseRemark" class="complete-alert-hint">
+        上次验收退回记录：{{ currentRecord.warehouseRemark }}
+      </div>
+    </el-alert>
 
     <el-alert
       v-if="mode === 'rework'"
@@ -111,7 +115,7 @@
                 size="small"
                 :type="form.returnExpressCompany === company ? 'primary' : 'default'"
                 plain
-                @click="form.returnExpressCompany = company"
+                @click="selectExpressPreset(company)"
               >
                 {{ company }}
               </el-button>
@@ -455,6 +459,11 @@ const rules = computed<FormRules>(() => {
   return nextRules;
 });
 
+const selectExpressPreset = (company: string) => {
+  form.returnExpressCompany = company;
+  formRef.value?.validateField('returnExpressCompany').catch(() => {});
+};
+
 const open = (dialogMode: CustomizationDialogMode, row: ShopOrderCustomizationRow) => {
   mode.value = dialogMode;
   currentRecord.value = row;
@@ -468,7 +477,7 @@ const open = (dialogMode: CustomizationDialogMode, row: ShopOrderCustomizationRo
   form.reworkReason = '';
   form.auditRemark = row.auditRemark || '';
   form.factoryRemark = row.factoryRemark || '';
-  form.warehouseRemark = dialogMode === 'complete' ? row.warehouseRemark || '' : '';
+  form.warehouseRemark = '';
   visible.value = true;
   nextTick(() => {
     formRef.value?.clearValidate();
@@ -598,6 +607,14 @@ defineExpose({
 
 .complete-alert {
   margin-bottom: 16px;
+}
+
+.complete-alert-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .express-field {
