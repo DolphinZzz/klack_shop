@@ -19,6 +19,19 @@
         </div>
       </template>
 
+      <template #workOrderNo="{ row }">
+        <el-button
+          v-if="row.workOrderNo"
+          v-auth="'shop.order.customization.query_table'"
+          type="primary"
+          link
+          @click="openWorkOrderPreview(row)"
+        >
+          {{ row.workOrderNo }}
+        </el-button>
+        <span v-else>-</span>
+      </template>
+
       <template #orderNo="{ row }">
         <el-button v-if="row.orderNo" type="primary" link @click="openOrderDetail(row.orderNo)">
           {{ row.orderNo }}
@@ -67,11 +80,20 @@
       </template>
 
       <template #factoryName="{ row }">
-        <span>{{ row.factoryName || '-' }}</span>
+        <div v-if="row.factoryName || row.factoryContact || row.factoryOrderNo" class="info-cell">
+          <div class="info-main">{{ row.factoryName || '-' }}</div>
+          <div v-if="row.factoryContact" class="info-sub">{{ row.factoryContact }}</div>
+          <div v-if="row.factoryOrderNo" class="info-sub">单号: {{ row.factoryOrderNo }}</div>
+        </div>
+        <span v-else>-</span>
       </template>
 
-      <template #factoryOrderNo="{ row }">
-        <span>{{ row.factoryOrderNo || '-' }}</span>
+      <template #returnTrackingNo="{ row }">
+        <div v-if="row.returnExpressCompany || row.returnTrackingNo" class="info-cell">
+          <div class="info-main">{{ row.returnExpressCompany || '-' }}</div>
+          <div v-if="row.returnTrackingNo" class="info-sub">{{ row.returnTrackingNo }}</div>
+        </div>
+        <span v-else>-</span>
       </template>
 
       <template #updateTime="{ row }">
@@ -90,7 +112,7 @@
             :icon="Select"
             @click="openDialog('approve', row)"
           >
-            审核通过
+            审核通过并派工单
           </el-button>
           <el-button
             v-auth="'shop.order.customization.audit'"
@@ -104,14 +126,34 @@
         </template>
         <template v-if="Number(row.status) === CUSTOMIZATION_STATUS.IN_PRODUCTION">
           <el-button
+            v-auth="'shop.order.customization.query_table'"
+            type="primary"
+            link
+            :icon="Tickets"
+            @click="openWorkOrderPreview(row)"
+          >
+            键帽生产工单
+          </el-button>
+          <el-button
+            v-auth="'shop.order.customization.production'"
+            type="warning"
+            link
+            :icon="Van"
+            @click="openDialog('shipKeycaps', row)"
+          >
+            登记键帽寄回
+          </el-button>
+          <el-button
             v-auth="'shop.order.customization.production'"
             type="primary"
             link
             :icon="EditPen"
             @click="openDialog('factory', row)"
           >
-            更新厂家
+            更新工单
           </el-button>
+        </template>
+        <template v-if="Number(row.status) === CUSTOMIZATION_STATUS.KEYCAPS_SHIPPED">
           <el-button
             v-auth="'shop.order.customization.production'"
             type="success"
@@ -119,7 +161,45 @@
             :icon="Finished"
             @click="openDialog('complete', row)"
           >
-            标记完工
+            签收并组装完成
+          </el-button>
+          <el-button
+            v-auth="'shop.order.customization.production'"
+            type="danger"
+            link
+            :icon="RefreshLeft"
+            @click="openDialog('rework', row)"
+          >
+            退回重做
+          </el-button>
+          <el-button
+            v-auth="'shop.order.customization.query_table'"
+            type="primary"
+            link
+            :icon="Tickets"
+            @click="openWorkOrderPreview(row)"
+          >
+            键帽生产工单
+          </el-button>
+          <el-button
+            v-auth="'shop.order.customization.production'"
+            type="primary"
+            link
+            :icon="EditPen"
+            @click="openDialog('factory', row)"
+          >
+            更新工单
+          </el-button>
+        </template>
+        <template v-if="Number(row.status) === CUSTOMIZATION_STATUS.COMPLETED">
+          <el-button
+            v-auth="'shop.order.customization.query_table'"
+            type="primary"
+            link
+            :icon="Tickets"
+            @click="openWorkOrderPreview(row)"
+          >
+            键帽生产工单
           </el-button>
         </template>
       </template>
@@ -127,13 +207,14 @@
 
     <CustomizationDetailDrawer ref="detailDrawerRef" @view-order="openOrderDetail" />
     <CustomizationAuditDialog ref="auditDialogRef" @success="handleDialogSuccess" />
+    <WorkOrderPreviewDialog ref="workOrderDialogRef" />
     <ShopOrderDetailDrawer ref="orderDetailDrawerRef" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref } from 'vue';
-import { CloseBold, Download, EditPen, Finished, Select, View } from '@element-plus/icons-vue';
+import { CloseBold, Download, EditPen, Finished, RefreshLeft, Select, Tickets, Van, View } from '@element-plus/icons-vue';
 import ProTable from '@/components/ProTable/index.vue';
 import { getShopOrderCustomizationListApi } from '@/api/modules/shop_system/shopOrderCustomization';
 import {
@@ -152,6 +233,7 @@ import CustomizationDetailDrawer from '@/views/shop_system/shopOrderCustomizatio
 import CustomizationAuditDialog, {
   type CustomizationDialogMode
 } from '@/views/shop_system/shopOrderCustomization/components/CustomizationAuditDialog.vue';
+import WorkOrderPreviewDialog from '@/views/shop_system/shopOrderCustomization/components/WorkOrderPreviewDialog.vue';
 import ShopOrderDetailDrawer from '@/views/shop_system/shopOrder/components/ShopOrderDetailDrawer.vue';
 
 defineOptions({
@@ -161,11 +243,13 @@ defineOptions({
 const proTableRef = ref<ProTableInstance>();
 const detailDrawerRef = ref<InstanceType<typeof CustomizationDetailDrawer>>();
 const auditDialogRef = ref<InstanceType<typeof CustomizationAuditDialog>>();
+const workOrderDialogRef = ref<InstanceType<typeof WorkOrderPreviewDialog>>();
 const orderDetailDrawerRef = ref<InstanceType<typeof ShopOrderDetailDrawer>>();
 const activeStatusTab = ref('all');
 
 const columns: ColumnProps<ShopOrderCustomizationRow>[] = [
   { prop: 'customNo', label: '定制单号', minWidth: 185 },
+  { prop: 'workOrderNo', label: '工单号', minWidth: 175 },
   { prop: 'orderNo', label: '订单号', minWidth: 195 },
   { prop: 'realName', label: '客户', minWidth: 130 },
   { prop: 'productName', label: '商品与规格', minWidth: 230, showOverflowTooltip: false },
@@ -174,7 +258,7 @@ const columns: ColumnProps<ShopOrderCustomizationRow>[] = [
   {
     prop: 'status',
     label: '定制状态',
-    minWidth: 135,
+    minWidth: 150,
     tag: true,
     enum: CUSTOMIZATION_STATUS_OPTIONS,
     fieldNames: {
@@ -183,16 +267,18 @@ const columns: ColumnProps<ShopOrderCustomizationRow>[] = [
       tagType: 'tagType'
     }
   },
-  { prop: 'factoryName', label: '对接厂家', minWidth: 140, showOverflowTooltip: true },
-  { prop: 'factoryOrderNo', label: '厂家单号', minWidth: 150, showOverflowTooltip: true },
+  { prop: 'factoryName', label: '厂家与联系人', minWidth: 185, showOverflowTooltip: false },
+  { prop: 'returnTrackingNo', label: '回寄物流', minWidth: 185, showOverflowTooltip: false },
   { prop: 'updateTime', label: '更新时间', minWidth: 170 },
-  { prop: 'operation', label: '操作', width: 250, fixed: 'right' }
+  { prop: 'operation', label: '操作', width: 320, fixed: 'right' }
 ];
 
 const searchColumns: SearchProps[] = [
-  { prop: 'keyword', label: '关键词', el: 'input', props: { placeholder: '定制单号/订单号/商品/厂家/客户' } },
+  { prop: 'keyword', label: '关键词', el: 'input', props: { placeholder: '定制单号/工单号/订单号/运单号/厂家/客户' } },
   { prop: 'customNo', label: '定制单号', el: 'input' },
+  { prop: 'workOrderNo', label: '工单号', el: 'input' },
   { prop: 'orderNo', label: '订单号', el: 'input' },
+  { prop: 'returnTrackingNo', label: '回寄运单号', el: 'input' },
   { prop: 'factoryName', label: '对接厂家', el: 'input' },
   {
     prop: 'status',
@@ -242,6 +328,10 @@ const openDialog = (mode: CustomizationDialogMode, row: ShopOrderCustomizationRo
   auditDialogRef.value?.open(mode, row);
 };
 
+const openWorkOrderPreview = (row: ShopOrderCustomizationRow) => {
+  workOrderDialogRef.value?.open(row);
+};
+
 const openOrderDetail = (orderNo: string) => {
   if (!orderNo) return;
   orderDetailDrawerRef.value?.open(orderNo);
@@ -279,20 +369,25 @@ const handleDialogSuccess = () => {
 }
 
 .customer-cell,
-.goods-cell {
+.goods-cell,
+.info-cell {
   text-align: left;
   line-height: 1.5;
 }
 
 .customer-uid,
-.goods-sku {
+.goods-sku,
+.info-sub {
   color: #909399;
   font-size: 12px;
+  word-break: break-word;
 }
 
-.goods-title {
+.goods-title,
+.info-main {
   color: #303133;
   font-weight: 500;
+  word-break: break-word;
 }
 
 .artwork-cell {

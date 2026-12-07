@@ -177,10 +177,22 @@
                   <strong>{{ valueOf(item.productName) }}</strong>
                   <span class="custom-item-sku">{{ valueOf(item.skuName) }} × {{ item.quantity ?? 1 }}</span>
                   <span class="custom-item-no">定制单号：{{ valueOf(item.customNo) }}</span>
+                  <span v-if="item.workOrderNo" class="custom-item-no">工单号：{{ item.workOrderNo }}</span>
                 </div>
-                <el-tag :type="getCustomizationStatusTagType(item.status)" effect="light">
-                  {{ getCustomizationStatusLabel(item.status, item.statusText) }}
-                </el-tag>
+                <div class="custom-item-actions">
+                  <el-button
+                    v-if="canViewWorkOrder(item)"
+                    type="primary"
+                    link
+                    :icon="Tickets"
+                    @click="openWorkOrderPreview(item)"
+                  >
+                    查看键帽工单
+                  </el-button>
+                  <el-tag :type="getCustomizationStatusTagType(item.status)" effect="light">
+                    {{ getCustomizationStatusLabel(item.status, item.statusText) }}
+                  </el-tag>
+                </div>
               </div>
 
               <el-alert
@@ -221,12 +233,23 @@
                   <div><span>审核人：</span>{{ valueOf(item.auditByName) }}</div>
                   <div><span>审核时间：</span>{{ formatCustomizationDateTime(item.auditTime) }}</div>
                   <div class="custom-span-2"><span>审核内部备注：</span>{{ valueOf(item.auditRemark) }}</div>
+                  <div><span>键帽工单号：</span>{{ valueOf(item.workOrderNo) }}</div>
                   <div><span>对接厂家：</span>{{ valueOf(item.factoryName) }}</div>
+                  <div><span>厂家联系人：</span>{{ valueOf(item.factoryContact) }}</div>
                   <div><span>厂家生产单号：</span>{{ valueOf(item.factoryOrderNo) }}</div>
-                  <div class="custom-span-2"><span>生产备注：</span>{{ valueOf(item.factoryRemark) }}</div>
+                  <div class="custom-span-2"><span>我方仓库回寄地址：</span>{{ valueOf(item.warehouseReturnAddress) }}</div>
+                  <div><span>回寄物流公司：</span>{{ valueOf(item.returnExpressCompany) }}</div>
+                  <div><span>回寄运单号：</span>{{ valueOf(item.returnTrackingNo) }}</div>
+                  <div><span>仓库签收人：</span>{{ valueOf(item.warehouseReceiveByName) }}</div>
+                  <div><span>生产备注：</span>{{ valueOf(item.factoryRemark) }}</div>
+                  <div class="custom-span-2"><span>仓库验收/组装备注：</span>{{ valueOf(item.warehouseRemark) }}</div>
                   <div><span>提交时间：</span>{{ formatCustomizationDateTime(item.createTime) }}</div>
                   <div><span>派厂投产时间：</span>{{ formatCustomizationDateTime(item.productionStartTime) }}</div>
-                  <div><span>制作完成时间：</span>{{ formatCustomizationDateTime(item.productionFinishTime) }}</div>
+                  <div><span>键帽寄回时间：</span>{{ formatCustomizationDateTime(item.returnShipTime) }}</div>
+                  <div>
+                    <span>签收组装时间：</span
+                    >{{ formatCustomizationDateTime(item.warehouseReceiveTime || item.productionFinishTime) }}
+                  </div>
                 </div>
               </div>
             </div>
@@ -234,13 +257,15 @@
         </template>
       </div>
     </div>
+
+    <WorkOrderPreviewDialog ref="workOrderDialogRef" />
   </el-drawer>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { ElMessage } from 'element-plus';
-import { Close, DocumentCopy, Download } from '@element-plus/icons-vue';
+import { Close, DocumentCopy, Download, Tickets } from '@element-plus/icons-vue';
 import { useDict } from '@/hooks/useDict';
 import { useDictOptions } from '@/hooks/useDictOptions';
 import { filterEnum } from '@/utils';
@@ -255,6 +280,7 @@ import {
   type ShopOrderCustomizationRow
 } from '@/api/types/shop_system/shopOrderCustomization';
 import { downloadCustomizationImage } from '@/utils/customization';
+import WorkOrderPreviewDialog from '@/views/shop_system/shopOrderCustomization/components/WorkOrderPreviewDialog.vue';
 
 defineOptions({
   name: 'ShopOrderDetailDrawer'
@@ -266,6 +292,20 @@ const visible = ref(false);
 const loading = ref(false);
 const activeTab = ref<'orderInfo' | 'goodsInfo' | 'deliveryInfo' | 'orderRecord' | 'customizationInfo'>('orderInfo');
 const detail = ref<ShopOrderDetail | null>(null);
+const workOrderDialogRef = ref<InstanceType<typeof WorkOrderPreviewDialog>>();
+
+const canViewWorkOrder = (row: ShopOrderCustomizationRow) => {
+  return Boolean(
+    row.workOrderNo ||
+      row.status === CUSTOMIZATION_STATUS.IN_PRODUCTION ||
+      row.status === CUSTOMIZATION_STATUS.KEYCAPS_SHIPPED ||
+      row.status === CUSTOMIZATION_STATUS.COMPLETED
+  );
+};
+
+const openWorkOrderPreview = (row: ShopOrderCustomizationRow) => {
+  workOrderDialogRef.value?.open(row);
+};
 
 const orderStatusOptions = useDictOptions('order_status');
 
@@ -385,7 +425,9 @@ const changeTypeLabel = (changeType?: string) => {
     custom_reupload: '重传定制图案',
     custom_approve: '定制审核通过',
     custom_reject: '定制审核驳回',
-    custom_complete: '定制制作完成'
+    custom_keycap_shipped: '键帽已寄回仓库',
+    custom_rework: '定制验收退回重做',
+    custom_complete: '签收并组装完成'
   };
   if (!changeType) return '-';
   return map[changeType] || changeType;
@@ -686,6 +728,13 @@ defineExpose({
   align-items: center;
   gap: 8px 12px;
   color: #303133;
+}
+
+.custom-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
 .custom-item-sku,

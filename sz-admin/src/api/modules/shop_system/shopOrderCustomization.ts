@@ -6,7 +6,9 @@ import type {
   ShopOrderCustomizationCompleteDTO,
   ShopOrderCustomizationQuery,
   ShopOrderCustomizationRejectDTO,
+  ShopOrderCustomizationReworkDTO,
   ShopOrderCustomizationRow,
+  ShopOrderCustomizationShipKeycapsDTO,
   ShopOrderCustomizationUpdateFactoryDTO
 } from '@/api/types/shop_system/shopOrderCustomization';
 
@@ -28,6 +30,14 @@ export const rejectShopOrderCustomizationApi = (id: number, params: ShopOrderCus
 
 export const updateShopOrderCustomizationFactoryApi = (id: number, params: ShopOrderCustomizationUpdateFactoryDTO) => {
   return http.put(ADMIN_MODULE + `/server/shopOrderCustomization/${id}/factory`, params);
+};
+
+export const shipShopOrderCustomizationKeycapsApi = (id: number, params: ShopOrderCustomizationShipKeycapsDTO) => {
+  return http.post(ADMIN_MODULE + `/server/shopOrderCustomization/${id}/ship-keycaps`, params);
+};
+
+export const reworkShopOrderCustomizationApi = (id: number, params: ShopOrderCustomizationReworkDTO) => {
+  return http.post(ADMIN_MODULE + `/server/shopOrderCustomization/${id}/rework`, params);
 };
 
 export const completeShopOrderCustomizationApi = (id: number, params?: ShopOrderCustomizationCompleteDTO) => {

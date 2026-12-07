@@ -2,7 +2,11 @@ import type { IPageQuery } from '@/api/types';
 
 export const CUSTOMIZATION_MAX_REMARK_LENGTH = 500;
 export const CUSTOMIZATION_MAX_FACTORY_NAME_LENGTH = 120;
+export const CUSTOMIZATION_MAX_FACTORY_CONTACT_LENGTH = 120;
+export const CUSTOMIZATION_MAX_WAREHOUSE_ADDRESS_LENGTH = 300;
 export const CUSTOMIZATION_MAX_FACTORY_ORDER_NO_LENGTH = 80;
+export const CUSTOMIZATION_MAX_RETURN_EXPRESS_LENGTH = 80;
+export const CUSTOMIZATION_MAX_RETURN_TRACKING_LENGTH = 80;
 
 export const CUSTOMIZATION_STATUS = {
   PENDING_PAYMENT: 0,
@@ -10,7 +14,8 @@ export const CUSTOMIZATION_STATUS = {
   REJECTED: 2,
   IN_PRODUCTION: 3,
   COMPLETED: 4,
-  CANCELLED: 5
+  CANCELLED: 5,
+  KEYCAPS_SHIPPED: 6
 } as const;
 
 export type CustomizationStatusTagType = 'info' | 'warning' | 'danger' | 'primary' | 'success';
@@ -43,14 +48,20 @@ export const CUSTOMIZATION_STATUS_META: Record<number, CustomizationStatusOption
   },
   [CUSTOMIZATION_STATUS.IN_PRODUCTION]: {
     value: CUSTOMIZATION_STATUS.IN_PRODUCTION,
-    label: '厂家定制中',
-    tabLabel: '厂家定制中',
+    label: '键帽工单生产中',
+    tabLabel: '键帽工单生产中',
     tagType: 'primary'
+  },
+  [CUSTOMIZATION_STATUS.KEYCAPS_SHIPPED]: {
+    value: CUSTOMIZATION_STATUS.KEYCAPS_SHIPPED,
+    label: '键帽已寄回待签收',
+    tabLabel: '键帽已寄回',
+    tagType: 'warning'
   },
   [CUSTOMIZATION_STATUS.COMPLETED]: {
     value: CUSTOMIZATION_STATUS.COMPLETED,
-    label: '制作完成',
-    tabLabel: '制作完成',
+    label: '已签收并组装完成',
+    tabLabel: '已签收并组装完成',
     tagType: 'success'
   },
   [CUSTOMIZATION_STATUS.CANCELLED]: {
@@ -65,6 +76,7 @@ export const CUSTOMIZATION_STATUS_OPTIONS: CustomizationStatusOption[] = [
   CUSTOMIZATION_STATUS_META[CUSTOMIZATION_STATUS.PENDING_AUDIT],
   CUSTOMIZATION_STATUS_META[CUSTOMIZATION_STATUS.REJECTED],
   CUSTOMIZATION_STATUS_META[CUSTOMIZATION_STATUS.IN_PRODUCTION],
+  CUSTOMIZATION_STATUS_META[CUSTOMIZATION_STATUS.KEYCAPS_SHIPPED],
   CUSTOMIZATION_STATUS_META[CUSTOMIZATION_STATUS.COMPLETED],
   CUSTOMIZATION_STATUS_META[CUSTOMIZATION_STATUS.PENDING_PAYMENT],
   CUSTOMIZATION_STATUS_META[CUSTOMIZATION_STATUS.CANCELLED]
@@ -146,6 +158,8 @@ export function computeCustomizationSummary(list?: ShopOrderCustomizationRow[] |
     summaryStatus = CUSTOMIZATION_STATUS.PENDING_AUDIT;
   } else if (statuses.has(CUSTOMIZATION_STATUS.IN_PRODUCTION)) {
     summaryStatus = CUSTOMIZATION_STATUS.IN_PRODUCTION;
+  } else if (statuses.has(CUSTOMIZATION_STATUS.KEYCAPS_SHIPPED)) {
+    summaryStatus = CUSTOMIZATION_STATUS.KEYCAPS_SHIPPED;
   } else if (allCompleted) {
     summaryStatus = CUSTOMIZATION_STATUS.COMPLETED;
   } else if (statuses.has(CUSTOMIZATION_STATUS.CANCELLED)) {
@@ -166,6 +180,8 @@ export type ShopOrderCustomizationQuery = IPageQuery & {
   status?: number;
   orderNo?: string;
   customNo?: string;
+  workOrderNo?: string;
+  returnTrackingNo?: string;
   factoryName?: string;
   keyword?: string;
 };
@@ -173,6 +189,7 @@ export type ShopOrderCustomizationQuery = IPageQuery & {
 export type ShopOrderCustomizationRow = {
   id: number;
   customNo: string;
+  workOrderNo?: string | null;
   orderId: number;
   orderNo: string;
   cartId: number;
@@ -192,8 +209,17 @@ export type ShopOrderCustomizationRow = {
   auditByName?: string | null;
   auditTime?: string | null;
   factoryName?: string | null;
+  factoryContact?: string | null;
+  warehouseReturnAddress?: string | null;
   factoryOrderNo?: string | null;
   factoryRemark?: string | null;
+  returnExpressCompany?: string | null;
+  returnTrackingNo?: string | null;
+  returnShipTime?: string | null;
+  warehouseReceiveBy?: number | null;
+  warehouseReceiveByName?: string | null;
+  warehouseReceiveTime?: string | null;
+  warehouseRemark?: string | null;
   productionStartTime?: string | null;
   productionFinishTime?: string | null;
   createTime?: string | null;
@@ -208,6 +234,8 @@ export type ShopOrderCustomizationRow = {
 
 export type ShopOrderCustomizationApproveDTO = {
   factoryName: string;
+  factoryContact?: string;
+  warehouseReturnAddress?: string;
   factoryOrderNo?: string;
   auditRemark?: string;
   factoryRemark?: string;
@@ -220,10 +248,25 @@ export type ShopOrderCustomizationRejectDTO = {
 
 export type ShopOrderCustomizationUpdateFactoryDTO = {
   factoryName: string;
+  factoryContact?: string;
+  warehouseReturnAddress?: string;
   factoryOrderNo?: string;
   factoryRemark?: string;
 };
 
+export type ShopOrderCustomizationShipKeycapsDTO = {
+  returnExpressCompany: string;
+  returnTrackingNo?: string;
+  factoryOrderNo?: string;
+  factoryRemark?: string;
+};
+
+export type ShopOrderCustomizationReworkDTO = {
+  reworkReason: string;
+  factoryRemark?: string;
+};
+
 export type ShopOrderCustomizationCompleteDTO = {
+  warehouseRemark?: string;
   factoryRemark?: string;
 };

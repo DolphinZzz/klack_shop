@@ -8,6 +8,10 @@
             <strong>{{ detailRecord.customNo || '-' }}</strong>
           </div>
           <div class="summary-card">
+            <span>键帽工单号</span>
+            <strong>{{ detailRecord.workOrderNo || '-' }}</strong>
+          </div>
+          <div class="summary-card">
             <span>关联订单号</span>
             <strong>
               <el-button
@@ -91,14 +95,40 @@
         </section>
 
         <section class="detail-section">
-          <div class="section-title">审核与厂家生产信息</div>
+          <div class="section-header">
+            <div class="section-title">工单、审核与厂家生产信息</div>
+            <el-button
+              v-if="canViewWorkOrder(detailRecord)"
+              type="primary"
+              link
+              :icon="Tickets"
+              @click="openWorkOrderPreview(detailRecord)"
+            >
+              查看键帽工单
+            </el-button>
+          </div>
           <div class="info-grid">
             <div><span>审核管理员：</span>{{ detailRecord.auditByName || '-' }}</div>
             <div><span>审核时间：</span>{{ formatCustomizationDateTime(detailRecord.auditTime) }}</div>
             <div class="span-2"><span>审核内部备注：</span>{{ detailRecord.auditRemark || '-' }}</div>
-            <div><span>对接厂家：</span>{{ detailRecord.factoryName || '-' }}</div>
+            <div><span>键帽工单号：</span>{{ detailRecord.workOrderNo || '-' }}</div>
             <div><span>厂家生产单号：</span>{{ detailRecord.factoryOrderNo || '-' }}</div>
+            <div><span>对接厂家：</span>{{ detailRecord.factoryName || '-' }}</div>
+            <div><span>厂家联系人：</span>{{ detailRecord.factoryContact || '-' }}</div>
+            <div class="span-2"><span>我方仓库回寄地址：</span>{{ detailRecord.warehouseReturnAddress || '-' }}</div>
             <div class="span-2"><span>生产备注：</span>{{ detailRecord.factoryRemark || '-' }}</div>
+          </div>
+        </section>
+
+        <section class="detail-section">
+          <div class="section-title">键帽回寄物流与仓库签收组装</div>
+          <div class="info-grid">
+            <div><span>回寄物流公司：</span>{{ detailRecord.returnExpressCompany || '-' }}</div>
+            <div><span>回寄运单号：</span>{{ detailRecord.returnTrackingNo || '-' }}</div>
+            <div><span>厂家寄出时间：</span>{{ formatCustomizationDateTime(detailRecord.returnShipTime) }}</div>
+            <div><span>仓库签收人：</span>{{ detailRecord.warehouseReceiveByName || '-' }}</div>
+            <div><span>签收组装时间：</span>{{ formatCustomizationDateTime(detailRecord.warehouseReceiveTime) }}</div>
+            <div class="span-2"><span>仓库验收/组装备注：</span>{{ detailRecord.warehouseRemark || '-' }}</div>
           </div>
         </section>
 
@@ -118,20 +148,28 @@
               <strong>{{ formatCustomizationDateTime(detailRecord.productionStartTime) }}</strong>
             </div>
             <div class="timeline-item">
-              <span>制作完成时间</span>
-              <strong>{{ formatCustomizationDateTime(detailRecord.productionFinishTime) }}</strong>
+              <span>键帽寄回时间</span>
+              <strong>{{ formatCustomizationDateTime(detailRecord.returnShipTime) }}</strong>
+            </div>
+            <div class="timeline-item">
+              <span>签收组装时间</span>
+              <strong>{{
+                formatCustomizationDateTime(detailRecord.warehouseReceiveTime || detailRecord.productionFinishTime)
+              }}</strong>
             </div>
           </div>
         </section>
       </template>
     </div>
+
+    <WorkOrderPreviewDialog ref="workOrderDialogRef" />
   </el-drawer>
 </template>
 
 <script setup lang="ts">
 import { ref } from 'vue';
 import { ElMessage } from 'element-plus';
-import { Download } from '@element-plus/icons-vue';
+import { Download, Tickets } from '@element-plus/icons-vue';
 import { getShopOrderCustomizationDetailApi } from '@/api/modules/shop_system/shopOrderCustomization';
 import {
   CUSTOMIZATION_STATUS,
@@ -141,6 +179,7 @@ import {
   type ShopOrderCustomizationRow
 } from '@/api/types/shop_system/shopOrderCustomization';
 import { downloadCustomizationImage } from '@/utils/customization';
+import WorkOrderPreviewDialog from '@/views/shop_system/shopOrderCustomization/components/WorkOrderPreviewDialog.vue';
 
 defineOptions({
   name: 'CustomizationDetailDrawer'
@@ -153,7 +192,21 @@ const emit = defineEmits<{
 const visible = ref(false);
 const loading = ref(false);
 const detailRecord = ref<ShopOrderCustomizationRow | null>(null);
+const workOrderDialogRef = ref<InstanceType<typeof WorkOrderPreviewDialog>>();
 let openReqSeq = 0;
+
+const canViewWorkOrder = (row: ShopOrderCustomizationRow) => {
+  return Boolean(
+    row.workOrderNo ||
+      row.status === CUSTOMIZATION_STATUS.IN_PRODUCTION ||
+      row.status === CUSTOMIZATION_STATUS.KEYCAPS_SHIPPED ||
+      row.status === CUSTOMIZATION_STATUS.COMPLETED
+  );
+};
+
+const openWorkOrderPreview = (row: ShopOrderCustomizationRow) => {
+  workOrderDialogRef.value?.open(row);
+};
 
 const open = async (id: number) => {
   if (!id) return;
@@ -187,7 +240,7 @@ defineExpose({
 
 .summary-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -231,6 +284,17 @@ defineExpose({
 
 .detail-section {
   margin-top: 18px;
+}
+
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.section-header .section-title {
+  margin-bottom: 0;
 }
 
 .section-title {
@@ -286,10 +350,15 @@ defineExpose({
   color: #909399;
 }
 
-.info-grid,
-.timeline-grid {
+.info-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.timeline-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 
