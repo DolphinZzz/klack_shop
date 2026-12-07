@@ -5,6 +5,7 @@
     <resultMap id="BaseResultMap" type="com.sz.admin.shop_system.pojo.po.ShopOrderCustomization">
         <id column="id" property="id"/>
         <result column="custom_no" property="customNo"/>
+        <result column="work_order_no" property="workOrderNo"/>
         <result column="order_id" property="orderId"/>
         <result column="order_no" property="orderNo"/>
         <result column="cart_id" property="cartId"/>
@@ -23,8 +24,17 @@
         <result column="audit_by_name" property="auditByName"/>
         <result column="audit_time" property="auditTime"/>
         <result column="factory_name" property="factoryName"/>
+        <result column="factory_contact" property="factoryContact"/>
         <result column="factory_order_no" property="factoryOrderNo"/>
         <result column="factory_remark" property="factoryRemark"/>
+        <result column="warehouse_return_address" property="warehouseReturnAddress"/>
+        <result column="return_express_company" property="returnExpressCompany"/>
+        <result column="return_tracking_no" property="returnTrackingNo"/>
+        <result column="return_ship_time" property="returnShipTime"/>
+        <result column="warehouse_receive_by" property="warehouseReceiveBy"/>
+        <result column="warehouse_receive_by_name" property="warehouseReceiveByName"/>
+        <result column="warehouse_receive_time" property="warehouseReceiveTime"/>
+        <result column="warehouse_remark" property="warehouseRemark"/>
         <result column="production_start_time" property="productionStartTime"/>
         <result column="production_finish_time" property="productionFinishTime"/>
         <result column="create_time" property="createTime"/>
@@ -34,9 +44,11 @@
     </resultMap>
 
     <sql id="Base_Column_List">
-        id, custom_no, order_id, order_no, cart_id, uid, product_id, sku_id, product_name, sku_name,
+        id, custom_no, work_order_no, order_id, order_no, cart_id, uid, product_id, sku_id, product_name, sku_name,
         quantity, custom_image_url, custom_remark, status, reject_reason, audit_remark, audit_by,
-        audit_by_name, audit_time, factory_name, factory_order_no, factory_remark,
+        audit_by_name, audit_time, factory_name, factory_contact, factory_order_no, factory_remark,
+        warehouse_return_address, return_express_company, return_tracking_no, return_ship_time,
+        warehouse_receive_by, warehouse_receive_by_name, warehouse_receive_time, warehouse_remark,
         production_start_time, production_finish_time, create_time, update_time, is_del, version
     </sql>
 
@@ -44,6 +56,7 @@
         SELECT
             t1.id,
             t1.custom_no AS customNo,
+            t1.work_order_no AS workOrderNo,
             t1.order_id AS orderId,
             t1.order_no AS orderNo,
             t1.cart_id AS cartId,
@@ -62,8 +75,17 @@
             t1.audit_by_name AS auditByName,
             t1.audit_time AS auditTime,
             t1.factory_name AS factoryName,
+            t1.factory_contact AS factoryContact,
             t1.factory_order_no AS factoryOrderNo,
             t1.factory_remark AS factoryRemark,
+            t1.warehouse_return_address AS warehouseReturnAddress,
+            t1.return_express_company AS returnExpressCompany,
+            t1.return_tracking_no AS returnTrackingNo,
+            t1.return_ship_time AS returnShipTime,
+            t1.warehouse_receive_by AS warehouseReceiveBy,
+            t1.warehouse_receive_by_name AS warehouseReceiveByName,
+            t1.warehouse_receive_time AS warehouseReceiveTime,
+            t1.warehouse_remark AS warehouseRemark,
             t1.production_start_time AS productionStartTime,
             t1.production_finish_time AS productionFinishTime,
             t1.create_time AS createTime,
@@ -86,16 +108,25 @@
         <if test="dto != null and dto.customNo != null and dto.customNo != ''">
             AND t1.custom_no LIKE CONCAT('%', #{dto.customNo}, '%')
         </if>
+        <if test="dto != null and dto.workOrderNo != null and dto.workOrderNo != ''">
+            AND t1.work_order_no LIKE CONCAT('%', #{dto.workOrderNo}, '%')
+        </if>
         <if test="dto != null and dto.factoryName != null and dto.factoryName != ''">
             AND t1.factory_name LIKE CONCAT('%', #{dto.factoryName}, '%')
+        </if>
+        <if test="dto != null and dto.returnTrackingNo != null and dto.returnTrackingNo != ''">
+            AND t1.return_tracking_no LIKE CONCAT('%', #{dto.returnTrackingNo}, '%')
         </if>
         <if test="dto != null and dto.keyword != null and dto.keyword != ''">
             AND (
                 t1.custom_no LIKE CONCAT('%', #{dto.keyword}, '%')
+                OR t1.work_order_no LIKE CONCAT('%', #{dto.keyword}, '%')
                 OR t1.order_no LIKE CONCAT('%', #{dto.keyword}, '%')
                 OR t1.product_name LIKE CONCAT('%', #{dto.keyword}, '%')
                 OR t1.factory_name LIKE CONCAT('%', #{dto.keyword}, '%')
+                OR t1.factory_contact LIKE CONCAT('%', #{dto.keyword}, '%')
                 OR t1.factory_order_no LIKE CONCAT('%', #{dto.keyword}, '%')
+                OR t1.return_tracking_no LIKE CONCAT('%', #{dto.keyword}, '%')
                 OR t2.real_name LIKE CONCAT('%', #{dto.keyword}, '%')
             )
         </if>
@@ -167,7 +198,8 @@
 
     <update id="updateByIdAndVersion">
         UPDATE shop_order_customization
-        SET custom_image_url = #{record.customImageUrl},
+        SET work_order_no = #{record.workOrderNo},
+            custom_image_url = #{record.customImageUrl},
             custom_remark = #{record.customRemark},
             status = #{record.status},
             reject_reason = #{record.rejectReason},
@@ -176,8 +208,17 @@
             audit_by_name = #{record.auditByName},
             audit_time = #{record.auditTime},
             factory_name = #{record.factoryName},
+            factory_contact = #{record.factoryContact},
             factory_order_no = #{record.factoryOrderNo},
             factory_remark = #{record.factoryRemark},
+            warehouse_return_address = #{record.warehouseReturnAddress},
+            return_express_company = #{record.returnExpressCompany},
+            return_tracking_no = #{record.returnTrackingNo},
+            return_ship_time = #{record.returnShipTime},
+            warehouse_receive_by = #{record.warehouseReceiveBy},
+            warehouse_receive_by_name = #{record.warehouseReceiveByName},
+            warehouse_receive_time = #{record.warehouseReceiveTime},
+            warehouse_remark = #{record.warehouseRemark},
             production_start_time = #{record.productionStartTime},
             production_finish_time = #{record.productionFinishTime},
             version = IFNULL(version, 0) + 1,

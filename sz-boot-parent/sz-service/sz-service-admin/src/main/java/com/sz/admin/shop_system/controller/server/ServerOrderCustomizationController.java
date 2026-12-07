@@ -43,7 +43,7 @@ public class ServerOrderCustomizationController {
         return ApiResult.success(shopOrderCustomizationService.detail(id));
     }
 
-    @Operation(summary = "审核通过并派发厂家")
+    @Operation(summary = "审核通过并生成键帽工单")
     @SaCheckPermission(value = "shop.order.customization.audit")
     @PostMapping("/{id}/approve")
     public ApiResult<Void> approve(@PathVariable("id") Long id,
@@ -61,7 +61,7 @@ public class ServerOrderCustomizationController {
         return ApiResult.success();
     }
 
-    @Operation(summary = "更新厂家与生产进度备注")
+    @Operation(summary = "更新工单与厂家信息")
     @SaCheckPermission(value = "shop.order.customization.production")
     @PutMapping("/{id}/factory")
     public ApiResult<Void> updateFactory(@PathVariable("id") Long id,
@@ -70,7 +70,25 @@ public class ServerOrderCustomizationController {
         return ApiResult.success();
     }
 
-    @Operation(summary = "标记厂家制作完成")
+    @Operation(summary = "登记键帽寄回物流")
+    @SaCheckPermission(value = "shop.order.customization.production")
+    @PostMapping("/{id}/ship-keycaps")
+    public ApiResult<Void> shipKeycaps(@PathVariable("id") Long id,
+                                       @RequestBody ShopOrderCustomizationDTO.ShipKeycaps dto) {
+        shopOrderCustomizationService.shipKeycaps(id, dto);
+        return ApiResult.success();
+    }
+
+    @Operation(summary = "仓库验收退回重做")
+    @SaCheckPermission(value = "shop.order.customization.production")
+    @PostMapping("/{id}/rework")
+    public ApiResult<Void> rework(@PathVariable("id") Long id,
+                                  @RequestBody ShopOrderCustomizationDTO.Rework dto) {
+        shopOrderCustomizationService.rework(id, dto);
+        return ApiResult.success();
+    }
+
+    @Operation(summary = "仓库签收并组装完成")
     @SaCheckPermission(value = "shop.order.customization.production")
     @PostMapping("/{id}/complete")
     public ApiResult<Void> complete(@PathVariable("id") Long id,

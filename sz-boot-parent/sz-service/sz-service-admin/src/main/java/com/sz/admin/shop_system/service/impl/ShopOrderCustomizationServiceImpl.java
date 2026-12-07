@@ -54,7 +54,11 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
     private static final int MAX_IMAGE_URL_LENGTH = 512;
     private static final int MAX_REMARK_LENGTH = 500;
     private static final int MAX_FACTORY_NAME_LENGTH = 120;
+    private static final int MAX_FACTORY_CONTACT_LENGTH = 120;
+    private static final int MAX_WAREHOUSE_RETURN_ADDRESS_LENGTH = 300;
     private static final int MAX_FACTORY_ORDER_NO_LENGTH = 80;
+    private static final int MAX_RETURN_EXPRESS_COMPANY_LENGTH = 80;
+    private static final int MAX_RETURN_TRACKING_NO_LENGTH = 80;
     private static final int MAX_AUDIT_BY_NAME_LENGTH = 64;
     private static final String CUSTOM_KEYCAP_DIR_TAG = "custom_keycap";
     private static final int ORDER_PAID_SUCCESS = 1;
@@ -266,6 +270,10 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
 
         String factoryName = validateRequiredText(dto.getFactoryName(), MAX_FACTORY_NAME_LENGTH,
                 "请填写对接定制厂家名称", "对接厂家名称不能超过120个字符");
+        String factoryContact = validateOptionalText(dto.getFactoryContact(), MAX_FACTORY_CONTACT_LENGTH,
+                "定制厂家联系方式不能超过120个字符");
+        String warehouseReturnAddress = validateOptionalText(dto.getWarehouseReturnAddress(), MAX_WAREHOUSE_RETURN_ADDRESS_LENGTH,
+                "仓库回寄收件地址不能超过300个字符");
         String factoryOrderNo = validateOptionalText(dto.getFactoryOrderNo(), MAX_FACTORY_ORDER_NO_LENGTH,
                 "厂家外部生产单号不能超过80个字符");
         String auditRemark = validateOptionalText(dto.getAuditRemark(), MAX_REMARK_LENGTH,
@@ -281,10 +289,17 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
 
         AdminIdentity admin = resolveCurrentAdmin();
         LocalDateTime now = LocalDateTime.now();
+        String workOrderNo = normalizeOptionalText(record.getWorkOrderNo());
+        if (workOrderNo == null) {
+            workOrderNo = SerialNumberGenerator.generateWorkOrderNo();
+        }
 
         ShopOrderCustomization updateEntity = copyRecordForUpdate(record);
         updateEntity.setStatus(ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode());
+        updateEntity.setWorkOrderNo(workOrderNo);
         updateEntity.setFactoryName(factoryName);
+        updateEntity.setFactoryContact(factoryContact);
+        updateEntity.setWarehouseReturnAddress(warehouseReturnAddress);
         updateEntity.setFactoryOrderNo(factoryOrderNo);
         updateEntity.setAuditRemark(auditRemark);
         updateEntity.setFactoryRemark(factoryRemark);
@@ -297,7 +312,7 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
                 "当前定制单状态已变更，请刷新后重试");
 
         saveOrderStatusLog(order.getId(), ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_APPROVE,
-                String.format(ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_APPROVE, factoryName));
+                String.format(ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_APPROVE, workOrderNo, factoryName));
     }
 
     @Override
@@ -339,51 +354,150 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
     @Transactional(rollbackFor = Exception.class)
     public void updateFactory(Long id, ShopOrderCustomizationDTO.UpdateFactory dto) {
         CommonResponseEnum.INVALID_ID.assertNull(id);
-        CommonResponseEnum.INVALID.message("厂家信息参数不能为空").assertNull(dto);
+        CommonResponseEnum.INVALID.message("工单与厂家参数不能为空").assertNull(dto);
 
         String factoryName = validateRequiredText(dto.getFactoryName(), MAX_FACTORY_NAME_LENGTH,
                 "请填写对接定制厂家名称", "对接厂家名称不能超过120个字符");
+        String factoryContact = validateOptionalText(dto.getFactoryContact(), MAX_FACTORY_CONTACT_LENGTH,
+                "定制厂家联系方式不能超过120个字符");
+        String warehouseReturnAddress = validateOptionalText(dto.getWarehouseReturnAddress(), MAX_WAREHOUSE_RETURN_ADDRESS_LENGTH,
+                "仓库回寄收件地址不能超过300个字符");
         String factoryOrderNo = validateOptionalText(dto.getFactoryOrderNo(), MAX_FACTORY_ORDER_NO_LENGTH,
                 "厂家外部生产单号不能超过80个字符");
         String factoryRemark = validateOptionalText(dto.getFactoryRemark(), MAX_REMARK_LENGTH,
                 "厂家生产备注不能超过500个字符");
 
         ShopOrderCustomization record = requireActiveById(id);
-        CommonResponseEnum.INVALID.message("仅厂家定制中状态的定制单允许更新厂家信息")
-                .assertTrue(!Objects.equals(record.getStatus(), ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode()));
+        Integer currentStatus = record.getStatus();
+        boolean editableStatus = Objects.equals(currentStatus, ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode())
+                || Objects.equals(currentStatus, ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode());
+        CommonResponseEnum.INVALID.message("仅键帽工单生产中或键帽已寄回待签收状态的定制单允许更新工单信息")
+                .assertTrue(!editableStatus);
 
-        requirePaidUnshippedOrder(record.getOrderId(), "仅已支付未发货订单允许更新厂家信息");
+        requirePaidUnshippedOrder(record.getOrderId(), "仅已支付未发货订单允许更新工单信息");
 
         ShopOrderCustomization updateEntity = copyRecordForUpdate(record);
         updateEntity.setFactoryName(factoryName);
+        updateEntity.setFactoryContact(factoryContact);
+        updateEntity.setWarehouseReturnAddress(warehouseReturnAddress);
         updateEntity.setFactoryOrderNo(factoryOrderNo);
         updateEntity.setFactoryRemark(factoryRemark);
 
+        executeOptimisticTransition(record, currentStatus, updateEntity,
+                "当前定制单状态已变更，请刷新后重试");
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void shipKeycaps(Long id, ShopOrderCustomizationDTO.ShipKeycaps dto) {
+        CommonResponseEnum.INVALID_ID.assertNull(id);
+        CommonResponseEnum.INVALID.message("键帽寄回物流参数不能为空").assertNull(dto);
+
+        String returnExpressCompany = validateRequiredText(dto.getReturnExpressCompany(), MAX_RETURN_EXPRESS_COMPANY_LENGTH,
+                "请填写厂家寄回物流公司", "厂家寄回物流公司不能超过80个字符");
+        String returnTrackingNo = validateOptionalText(dto.getReturnTrackingNo(), MAX_RETURN_TRACKING_NO_LENGTH,
+                "厂家寄回运单号不能超过80个字符");
+        String factoryOrderNo = validateOptionalText(dto.getFactoryOrderNo(), MAX_FACTORY_ORDER_NO_LENGTH,
+                "厂家外部生产单号不能超过80个字符");
+        String factoryRemark = validateOptionalText(dto.getFactoryRemark(), MAX_REMARK_LENGTH,
+                "厂家生产备注不能超过500个字符");
+
+        ShopOrderCustomization record = requireActiveById(id);
+        CommonResponseEnum.INVALID.message("仅键帽工单生产中状态的定制单可登记键帽寄回")
+                .assertTrue(!Objects.equals(record.getStatus(), ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode()));
+
+        ShopOrder order = requirePaidUnshippedOrder(record.getOrderId(), "仅已支付未发货订单允许登记键帽寄回");
+
+        ShopOrderCustomization updateEntity = copyRecordForUpdate(record);
+        updateEntity.setStatus(ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode());
+        updateEntity.setReturnExpressCompany(returnExpressCompany);
+        updateEntity.setReturnTrackingNo(returnTrackingNo);
+        updateEntity.setReturnShipTime(LocalDateTime.now());
+        if (factoryOrderNo != null) {
+            updateEntity.setFactoryOrderNo(factoryOrderNo);
+        }
+        if (factoryRemark != null) {
+            updateEntity.setFactoryRemark(factoryRemark);
+        }
+
         executeOptimisticTransition(record, ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode(), updateEntity,
                 "当前定制单状态已变更，请刷新后重试");
+
+        String logisticsSummary = returnTrackingNo == null
+                ? returnExpressCompany
+                : returnExpressCompany + " " + returnTrackingNo;
+        saveOrderStatusLog(order.getId(), ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_KEYCAP_SHIPPED,
+                String.format(ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_KEYCAP_SHIPPED, logisticsSummary));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void rework(Long id, ShopOrderCustomizationDTO.Rework dto) {
+        CommonResponseEnum.INVALID_ID.assertNull(id);
+        CommonResponseEnum.INVALID.message("退回重做参数不能为空").assertNull(dto);
+
+        String reworkReason = validateRequiredText(dto.getReworkReason(), MAX_REMARK_LENGTH,
+                "请填写退回重做原因", "退回重做原因不能超过500个字符");
+        String factoryRemark = validateOptionalText(dto.getFactoryRemark(), MAX_REMARK_LENGTH,
+                "厂家生产备注不能超过500个字符");
+
+        ShopOrderCustomization record = requireActiveById(id);
+        CommonResponseEnum.INVALID.message("仅键帽已寄回待签收状态的定制单可执行退回重做")
+                .assertTrue(!Objects.equals(record.getStatus(), ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode()));
+
+        ShopOrder order = requirePaidUnshippedOrder(record.getOrderId(), "仅已支付未发货订单允许退回厂家重做");
+
+        AdminIdentity admin = resolveCurrentAdmin();
+
+        ShopOrderCustomization updateEntity = copyRecordForUpdate(record);
+        updateEntity.setStatus(ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode());
+        updateEntity.setReturnExpressCompany(null);
+        updateEntity.setReturnTrackingNo(null);
+        updateEntity.setReturnShipTime(null);
+        updateEntity.setWarehouseReceiveBy(admin.id());
+        updateEntity.setWarehouseReceiveByName(admin.name());
+        updateEntity.setWarehouseRemark(reworkReason);
+        if (factoryRemark != null) {
+            updateEntity.setFactoryRemark(factoryRemark);
+        }
+
+        executeOptimisticTransition(record, ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode(), updateEntity,
+                "当前定制单状态已变更，请刷新后重试");
+
+        saveOrderStatusLog(order.getId(), ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_REWORK,
+                String.format(ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_REWORK, reworkReason));
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void complete(Long id, ShopOrderCustomizationDTO.Complete dto) {
         CommonResponseEnum.INVALID_ID.assertNull(id);
+        String warehouseRemark = dto == null ? null : validateOptionalText(dto.getWarehouseRemark(), MAX_REMARK_LENGTH,
+                "仓库签收组装备注不能超过500个字符");
         String factoryRemark = dto == null ? null : validateOptionalText(dto.getFactoryRemark(), MAX_REMARK_LENGTH,
                 "厂家生产备注不能超过500个字符");
 
         ShopOrderCustomization record = requireActiveById(id);
-        CommonResponseEnum.INVALID.message("仅厂家定制中状态的定制单可标记制作完成")
-                .assertTrue(!Objects.equals(record.getStatus(), ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode()));
+        CommonResponseEnum.INVALID.message("仅键帽已寄回待签收状态的定制单可签收并组装完成")
+                .assertTrue(!Objects.equals(record.getStatus(), ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode()));
 
-        ShopOrder order = requirePaidUnshippedOrder(record.getOrderId(), "仅已支付未发货订单允许标记定制完成");
+        ShopOrder order = requirePaidUnshippedOrder(record.getOrderId(), "仅已支付未发货订单允许签收并组装完成");
+
+        AdminIdentity admin = resolveCurrentAdmin();
+        LocalDateTime now = LocalDateTime.now();
 
         ShopOrderCustomization updateEntity = copyRecordForUpdate(record);
         updateEntity.setStatus(ShopOrderCustomizationStatusEnum.COMPLETED.getCode());
+        updateEntity.setWarehouseReceiveBy(admin.id());
+        updateEntity.setWarehouseReceiveByName(admin.name());
+        updateEntity.setWarehouseReceiveTime(now);
+        updateEntity.setProductionFinishTime(now);
+        updateEntity.setWarehouseRemark(warehouseRemark);
         if (factoryRemark != null) {
             updateEntity.setFactoryRemark(factoryRemark);
         }
-        updateEntity.setProductionFinishTime(LocalDateTime.now());
 
-        executeOptimisticTransition(record, ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode(), updateEntity,
+        executeOptimisticTransition(record, ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode(), updateEntity,
                 "当前定制单状态已变更，请刷新后重试");
 
         saveOrderStatusLog(order.getId(), ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_COMPLETE,
@@ -469,7 +583,9 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
             summaryStatus = ShopOrderCustomizationStatusEnum.PENDING_AUDIT.getCode();
         } else if (statuses.contains(ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode())) {
             summaryStatus = ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode();
-        } else if (allCompleted) {
+        } else if (statuses.contains(ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode())) {
+            summaryStatus = ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode();
+        } else if (allCompleted || statuses.contains(ShopOrderCustomizationStatusEnum.COMPLETED.getCode())) {
             summaryStatus = ShopOrderCustomizationStatusEnum.COMPLETED.getCode();
         } else if (statuses.contains(ShopOrderCustomizationStatusEnum.CANCELLED.getCode())) {
             summaryStatus = ShopOrderCustomizationStatusEnum.CANCELLED.getCode();
@@ -489,7 +605,9 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
         ShopOrderCustomizationDTO.ListQuery query = dto == null ? new ShopOrderCustomizationDTO.ListQuery() : dto;
         query.setOrderNo(normalizeOptionalText(query.getOrderNo()));
         query.setCustomNo(normalizeOptionalText(query.getCustomNo()));
+        query.setWorkOrderNo(normalizeOptionalText(query.getWorkOrderNo()));
         query.setFactoryName(normalizeOptionalText(query.getFactoryName()));
+        query.setReturnTrackingNo(normalizeOptionalText(query.getReturnTrackingNo()));
         query.setKeyword(normalizeOptionalText(query.getKeyword()));
         return query;
     }
@@ -498,6 +616,7 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
         ShopOrderCustomization target = new ShopOrderCustomization();
         target.setId(source.getId());
         target.setCustomNo(source.getCustomNo());
+        target.setWorkOrderNo(source.getWorkOrderNo());
         target.setOrderId(source.getOrderId());
         target.setOrderNo(source.getOrderNo());
         target.setCartId(source.getCartId());
@@ -516,8 +635,17 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
         target.setAuditByName(source.getAuditByName());
         target.setAuditTime(source.getAuditTime());
         target.setFactoryName(source.getFactoryName());
+        target.setFactoryContact(source.getFactoryContact());
         target.setFactoryOrderNo(source.getFactoryOrderNo());
         target.setFactoryRemark(source.getFactoryRemark());
+        target.setWarehouseReturnAddress(source.getWarehouseReturnAddress());
+        target.setReturnExpressCompany(source.getReturnExpressCompany());
+        target.setReturnTrackingNo(source.getReturnTrackingNo());
+        target.setReturnShipTime(source.getReturnShipTime());
+        target.setWarehouseReceiveBy(source.getWarehouseReceiveBy());
+        target.setWarehouseReceiveByName(source.getWarehouseReceiveByName());
+        target.setWarehouseReceiveTime(source.getWarehouseReceiveTime());
+        target.setWarehouseRemark(source.getWarehouseRemark());
         target.setProductionStartTime(source.getProductionStartTime());
         target.setProductionFinishTime(source.getProductionFinishTime());
         target.setIsDel(source.getIsDel());
@@ -529,6 +657,7 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
         ShopOrderCustomizationVO vo = new ShopOrderCustomizationVO();
         vo.setId(record.getId());
         vo.setCustomNo(record.getCustomNo());
+        vo.setWorkOrderNo(record.getWorkOrderNo());
         vo.setOrderId(record.getOrderId());
         vo.setOrderNo(record.getOrderNo());
         vo.setCartId(record.getCartId());
@@ -548,8 +677,17 @@ public class ShopOrderCustomizationServiceImpl extends ServiceImpl<ShopOrderCust
         vo.setAuditByName(record.getAuditByName());
         vo.setAuditTime(record.getAuditTime());
         vo.setFactoryName(record.getFactoryName());
+        vo.setFactoryContact(record.getFactoryContact());
         vo.setFactoryOrderNo(record.getFactoryOrderNo());
         vo.setFactoryRemark(record.getFactoryRemark());
+        vo.setWarehouseReturnAddress(record.getWarehouseReturnAddress());
+        vo.setReturnExpressCompany(record.getReturnExpressCompany());
+        vo.setReturnTrackingNo(record.getReturnTrackingNo());
+        vo.setReturnShipTime(record.getReturnShipTime());
+        vo.setWarehouseReceiveBy(record.getWarehouseReceiveBy());
+        vo.setWarehouseReceiveByName(record.getWarehouseReceiveByName());
+        vo.setWarehouseReceiveTime(record.getWarehouseReceiveTime());
+        vo.setWarehouseRemark(record.getWarehouseRemark());
         vo.setProductionStartTime(record.getProductionStartTime());
         vo.setProductionFinishTime(record.getProductionFinishTime());
         vo.setCreateTime(record.getCreateTime());

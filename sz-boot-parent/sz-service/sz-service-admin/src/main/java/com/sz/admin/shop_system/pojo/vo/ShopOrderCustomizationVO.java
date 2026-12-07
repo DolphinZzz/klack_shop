@@ -16,6 +16,8 @@ public class ShopOrderCustomizationVO {
 
     private String customNo;
 
+    private String workOrderNo;
+
     private Long orderId;
 
     private String orderNo;
@@ -54,9 +56,27 @@ public class ShopOrderCustomizationVO {
 
     private String factoryName;
 
+    private String factoryContact;
+
     private String factoryOrderNo;
 
     private String factoryRemark;
+
+    private String warehouseReturnAddress;
+
+    private String returnExpressCompany;
+
+    private String returnTrackingNo;
+
+    private LocalDateTime returnShipTime;
+
+    private Long warehouseReceiveBy;
+
+    private String warehouseReceiveByName;
+
+    private LocalDateTime warehouseReceiveTime;
+
+    private String warehouseRemark;
 
     private LocalDateTime productionStartTime;
 

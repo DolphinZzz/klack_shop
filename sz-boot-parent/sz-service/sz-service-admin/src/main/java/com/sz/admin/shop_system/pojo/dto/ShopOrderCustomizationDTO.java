@@ -24,19 +24,31 @@ public class ShopOrderCustomizationDTO {
         @Schema(description = "定制单号")
         private String customNo;
 
+        @Schema(description = "键帽生产工单号")
+        private String workOrderNo;
+
         @Schema(description = "对接厂家名称")
         private String factoryName;
+
+        @Schema(description = "厂家寄回运单号")
+        private String returnTrackingNo;
 
         @Schema(description = "综合关键词")
         private String keyword;
     }
 
     @Data
-    @Schema(description = "审核通过并派发厂家DTO")
+    @Schema(description = "审核通过并生成键帽工单DTO")
     public static class Approve {
 
         @Schema(description = "对接定制厂家名称")
         private String factoryName;
+
+        @Schema(description = "定制厂家联系人及联系电话")
+        private String factoryContact;
+
+        @Schema(description = "我方仓库键帽回寄收件地址")
+        private String warehouseReturnAddress;
 
         @Schema(description = "厂家外部生产单号")
         private String factoryOrderNo;
@@ -60,11 +72,17 @@ public class ShopOrderCustomizationDTO {
     }
 
     @Data
-    @Schema(description = "更新厂家生产信息DTO")
+    @Schema(description = "更新工单与厂家信息DTO")
     public static class UpdateFactory {
 
         @Schema(description = "对接定制厂家名称")
         private String factoryName;
+
+        @Schema(description = "定制厂家联系人及联系电话")
+        private String factoryContact;
+
+        @Schema(description = "我方仓库键帽回寄收件地址")
+        private String warehouseReturnAddress;
 
         @Schema(description = "厂家外部生产单号")
         private String factoryOrderNo;
@@ -74,8 +92,39 @@ public class ShopOrderCustomizationDTO {
     }
 
     @Data
-    @Schema(description = "标记制作完成DTO")
+    @Schema(description = "登记键帽寄回物流DTO")
+    public static class ShipKeycaps {
+
+        @Schema(description = "厂家寄回键帽的物流公司")
+        private String returnExpressCompany;
+
+        @Schema(description = "厂家寄回键帽的运单号")
+        private String returnTrackingNo;
+
+        @Schema(description = "厂家外部生产单号")
+        private String factoryOrderNo;
+
+        @Schema(description = "厂家对接/生产备注")
+        private String factoryRemark;
+    }
+
+    @Data
+    @Schema(description = "仓库验收退回重做DTO")
+    public static class Rework {
+
+        @Schema(description = "退回重做原因")
+        private String reworkReason;
+
+        @Schema(description = "厂家对接/生产备注")
+        private String factoryRemark;
+    }
+
+    @Data
+    @Schema(description = "仓库签收并组装完成DTO")
     public static class Complete {
+
+        @Schema(description = "仓库签收验货与组装备注")
+        private String warehouseRemark;
 
         @Schema(description = "厂家生产完成备注")
         private String factoryRemark;

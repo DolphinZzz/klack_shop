@@ -75,7 +75,7 @@ public interface ShopOrderCustomizationService extends IService<ShopOrderCustomi
     ShopOrderCustomizationVO detail(Long id);
 
     /**
-     * 管理端审核通过并派发厂家
+     * 管理端审核通过并生成键帽工单
      */
     void approve(Long id, ShopOrderCustomizationDTO.Approve dto);
 
@@ -85,12 +85,22 @@ public interface ShopOrderCustomizationService extends IService<ShopOrderCustomi
     void reject(Long id, ShopOrderCustomizationDTO.Reject dto);
 
     /**
-     * 管理端更新对接厂家与生产备注
+     * 管理端更新工单与对接厂家信息
      */
     void updateFactory(Long id, ShopOrderCustomizationDTO.UpdateFactory dto);
 
     /**
-     * 管理端标记厂家制作完成
+     * 管理端登记厂家寄回键帽物流
+     */
+    void shipKeycaps(Long id, ShopOrderCustomizationDTO.ShipKeycaps dto);
+
+    /**
+     * 仓库验收退回厂家重做
+     */
+    void rework(Long id, ShopOrderCustomizationDTO.Rework dto);
+
+    /**
+     * 仓库签收并组装完成
      */
     void complete(Long id, ShopOrderCustomizationDTO.Complete dto);
 }

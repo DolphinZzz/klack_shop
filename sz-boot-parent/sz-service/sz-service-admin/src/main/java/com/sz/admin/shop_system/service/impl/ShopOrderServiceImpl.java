@@ -480,8 +480,8 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         OrderCustomizationSummary customSummary = safeSummary(
                 order.getId() == null ? null : shopOrderCustomizationService.summarizeOrder(order.getId()));
         ShopFrontOrderVO summary = assembleFrontOrderSummary(order, remainingSeconds, customSummary);
-        List<ShopOrderStatusVO> orderStatusList = loadOrderStatusTimeline(order.getId(), true);
-        List<ShopOrderCustomizationVO> customizationList = safeListByOrderId(order.getId());
+        List<ShopOrderStatusVO> orderStatusList = sanitizeFrontOrderStatusTimeline(loadOrderStatusTimeline(order.getId(), true));
+        List<ShopOrderCustomizationVO> customizationList = sanitizeFrontCustomizations(safeListByOrderId(order.getId()));
         return assembleFrontOrderDetailVO(order, summary, orderStatusList, customizationList);
     }
 
@@ -633,7 +633,7 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         OrderCustomizationSummary customSummary = safeSummary(
                 order.getId() == null ? null : shopOrderCustomizationService.summarizeOrder(order.getId()));
         CommonResponseEnum.INVALID
-                .message("当前订单包含未制作完成的客制化商品，请先在定制订单管理中完成审核与制作后再发货")
+                .message("当前订单包含尚未签收并组装完成的定制键帽商品，请在定制订单管理中完成签收组装后再发货")
                 .assertTrue(Boolean.TRUE.equals(customSummary.getHasCustomization())
                         && !Boolean.TRUE.equals(customSummary.getAllCompleted()));
 
@@ -2449,7 +2449,67 @@ public class ShopOrderServiceImpl extends ServiceImpl<ShopOrderMapper, ShopOrder
         boolean hasCustomization = Boolean.TRUE.equals(safeCustom.getHasCustomization());
         vo.setHasCustomization(hasCustomization);
         vo.setCustomizationSummaryStatus(hasCustomization ? safeCustom.getSummaryStatus() : null);
-        vo.setCustomizationSummaryText(hasCustomization ? safeCustom.getSummaryText() : null);
+        vo.setCustomizationSummaryText(hasCustomization
+                ? ShopOrderCustomizationStatusEnum.getFrontDesc(safeCustom.getSummaryStatus())
+                : null);
+    }
+
+    private static List<ShopOrderStatusVO> sanitizeFrontOrderStatusTimeline(List<ShopOrderStatusVO> rawList) {
+        if (rawList == null || rawList.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return rawList.stream()
+                .filter(Objects::nonNull)
+                .map(src -> {
+                    ShopOrderStatusVO copy = new ShopOrderStatusVO();
+                    copy.setId(src.getId());
+                    copy.setOid(src.getOid());
+                    copy.setChangeType(src.getChangeType());
+                    copy.setChangeMessage(resolveFrontOrderStatusMessage(src.getChangeType(), src.getChangeMessage()));
+                    copy.setCreateTime(src.getCreateTime());
+                    return copy;
+                })
+                .collect(Collectors.toList());
+    }
+
+    private static String resolveFrontOrderStatusMessage(String changeType, String rawMessage) {
+        if (ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_APPROVE.equals(changeType)) {
+            return "客制化图案审核通过，定制键帽已排产";
+        }
+        if (ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_KEYCAP_SHIPPED.equals(changeType)) {
+            return "定制键帽已由工厂寄出，发往组装仓库";
+        }
+        if (ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_REWORK.equals(changeType)) {
+            return "定制键帽质量复核调整中";
+        }
+        return rawMessage;
+    }
+
+    private static List<ShopOrderCustomizationVO> sanitizeFrontCustomizations(List<ShopOrderCustomizationVO> rawList) {
+        if (rawList == null || rawList.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return rawList.stream()
+                .filter(Objects::nonNull)
+                .map(src -> {
+                    ShopOrderCustomizationVO copy = BeanCopyUtils.copy(src, ShopOrderCustomizationVO.class);
+                    copy.setStatusText(ShopOrderCustomizationStatusEnum.getFrontDesc(src.getStatus()));
+                    copy.setAuditRemark(null);
+                    copy.setAuditBy(null);
+                    copy.setAuditByName(null);
+                    copy.setFactoryName(null);
+                    copy.setFactoryContact(null);
+                    copy.setFactoryOrderNo(null);
+                    copy.setFactoryRemark(null);
+                    copy.setWarehouseReturnAddress(null);
+                    copy.setReturnExpressCompany(null);
+                    copy.setReturnTrackingNo(null);
+                    copy.setWarehouseReceiveBy(null);
+                    copy.setWarehouseReceiveByName(null);
+                    copy.setWarehouseRemark(null);
+                    return copy;
+                })
+                .collect(Collectors.toList());
     }
 
     private Map<Long, OrderCustomizationSummary> safeSummarizeByOrderIds(Collection<Long> orderIds) {

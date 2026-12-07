@@ -34,6 +34,8 @@ import com.sz.admin.shop_system.pojo.vo.ShopFrontOrderDetailVO;
 import com.sz.admin.shop_system.pojo.vo.ShopFrontOrderVO;
 import com.sz.admin.shop_system.pojo.vo.ShopOrderAdminDetailVO;
 import com.sz.admin.shop_system.pojo.vo.ShopOrderCreateVO;
+import com.sz.admin.shop_system.pojo.vo.ShopOrderCustomizationVO;
+import com.sz.admin.shop_system.pojo.vo.ShopOrderStatusVO;
 import com.sz.admin.shop_system.pojo.vo.ShopOrderVO;
 import com.sz.admin.shop_system.pojo.vo.ShopPaymentVO;
 import com.sz.admin.shop_system.pojo.vo.ShopProductCartAndSkuVO;
@@ -66,6 +68,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -664,7 +667,7 @@ class ShopOrderCustomizationOrderFlowTest {
         when(shopOrderCustomizationMapper.selectActiveByOrderId(orderId)).thenReturn(List.of(completedRow, inProdRow));
 
         BusinessException partialEx = assertThrows(BusinessException.class, () -> shopOrderService.deliver(deliverDto));
-        assertTrue(partialEx.getMessage().startsWith("当前订单包含未制作完成的客制化商品"));
+        assertEquals("当前订单包含尚未签收并组装完成的定制键帽商品，请在定制订单管理中完成签收组装后再发货", partialEx.getMessage());
         verify(shopExpressInfoMapper, never()).insert(any(ShopExpressInfo.class));
         verify(shopOrderMapper, never()).update(any(ShopOrder.class), any(Boolean.class));
 
@@ -677,8 +680,20 @@ class ShopOrderCustomizationOrderFlowTest {
         ShopOrderVO blockedVo = blockedPage.getRows().get(0);
         assertEquals(Boolean.TRUE, blockedVo.getHasCustomization());
         assertEquals(ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode(), blockedVo.getCustomizationSummaryStatus());
-        assertEquals("厂家定制中", blockedVo.getCustomizationSummaryText());
+        assertEquals("键帽工单生产中", blockedVo.getCustomizationSummaryText());
         assertEquals(Boolean.FALSE, blockedVo.getCanDeliver());
+
+        // Mixed order with 1 COMPLETED + 1 KEYCAPS_SHIPPED (6) -> also blocked and canDeliver = false
+        ShopOrderCustomization shippedRow = buildCustomizationRow(2L, orderId, ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode());
+        when(shopOrderCustomizationMapper.selectActiveByOrderId(orderId)).thenReturn(List.of(completedRow, shippedRow));
+        when(shopOrderCustomizationMapper.selectActiveByOrderIds(any())).thenReturn(List.of(completedRow, shippedRow));
+
+        BusinessException shippedBlockEx = assertThrows(BusinessException.class, () -> shopOrderService.deliver(deliverDto));
+        assertEquals("当前订单包含尚未签收并组装完成的定制键帽商品，请在定制订单管理中完成签收组装后再发货", shippedBlockEx.getMessage());
+        PageResult<ShopOrderVO> shippedPage = shopOrderService.page(new ShopOrderDTO.ListQuery());
+        assertEquals(Boolean.FALSE, shippedPage.getRows().get(0).getCanDeliver());
+        assertEquals(ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode(), shippedPage.getRows().get(0).getCustomizationSummaryStatus());
+        assertEquals("键帽已寄回待签收", shippedPage.getRows().get(0).getCustomizationSummaryText());
 
         // Mixed order with 1 COMPLETED + 1 REJECTED -> also blocked and canDeliver = false
         ShopOrderCustomization rejectedRow = buildCustomizationRow(2L, orderId, ShopOrderCustomizationStatusEnum.REJECTED.getCode());
@@ -699,7 +714,7 @@ class ShopOrderCustomizationOrderFlowTest {
         ShopOrderVO readyVo = readyPage.getRows().get(0);
         assertEquals(Boolean.TRUE, readyVo.getHasCustomization());
         assertEquals(ShopOrderCustomizationStatusEnum.COMPLETED.getCode(), readyVo.getCustomizationSummaryStatus());
-        assertEquals("制作完成", readyVo.getCustomizationSummaryText());
+        assertEquals("已签收并组装完成", readyVo.getCustomizationSummaryText());
         assertEquals(Boolean.TRUE, readyVo.getCanDeliver());
 
         ShopExpressTemplate expressTemplate = new ShopExpressTemplate();
@@ -797,6 +812,159 @@ class ShopOrderCustomizationOrderFlowTest {
         assertNotNull(adminDetail.getCustomizationList());
         assertEquals(1, adminDetail.getCustomizationList().size());
         assertEquals("DZ202612040010", adminDetail.getCustomizationList().get(0).getCustomNo());
+    }
+
+    @Test
+    void frontPageAndDetail_useFrontDescAndSanitizeBuyerPrivacyFields() {
+        long userId = 101L;
+        long order3Id = 810L;
+        long order6Id = 811L;
+        long order4Id = 812L;
+        String order6No = "ORD811";
+
+        ShopOrder order3 = new ShopOrder().setId(order3Id).setOrderId("ORD810").setUid(userId)
+                .setCartIds("").setPaid(1).setStatus(0).setPayPrice(new BigDecimal("499.00"))
+                .setFreightPrice(BigDecimal.ZERO).setCreateTime(LocalDateTime.now());
+        ShopOrder order6 = new ShopOrder().setId(order6Id).setOrderId(order6No).setUid(userId)
+                .setCartIds("").setPaid(1).setStatus(0).setPayPrice(new BigDecimal("499.00"))
+                .setFreightPrice(BigDecimal.ZERO).setCreateTime(LocalDateTime.now().minusMinutes(1));
+        ShopOrder order4 = new ShopOrder().setId(order4Id).setOrderId("ORD812").setUid(userId)
+                .setCartIds("").setPaid(1).setStatus(0).setPayPrice(new BigDecimal("499.00"))
+                .setFreightPrice(BigDecimal.ZERO).setCreateTime(LocalDateTime.now().minusMinutes(2));
+
+        ShopOrderCustomization rec3 = buildCustomizationRow(11L, order3Id,
+                ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode());
+        ShopOrderCustomization rec6 = buildCustomizationRow(12L, order6Id,
+                ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode());
+        rec6.setWorkOrderNo("GD202612080012");
+        rec6.setCustomRemark("ESC 键图案居中");
+        rec6.setRejectReason(null);
+        rec6.setAuditRemark("内部审核通过备注");
+        rec6.setAuditBy(99L);
+        rec6.setAuditByName("审核员小李");
+        rec6.setAuditTime(LocalDateTime.now().minusHours(5));
+        rec6.setFactoryName("深圳内部机密键帽厂");
+        rec6.setFactoryContact("张厂长 13800138000");
+        rec6.setFactoryOrderNo("FAC-999");
+        rec6.setFactoryRemark("内部工厂备注");
+        rec6.setWarehouseReturnAddress("内部仓库回寄地址 18 号");
+        rec6.setReturnExpressCompany("顺丰速运");
+        rec6.setReturnTrackingNo("SF999888777");
+        rec6.setReturnShipTime(LocalDateTime.now().minusHours(1));
+        rec6.setWarehouseReceiveBy(108L);
+        rec6.setWarehouseReceiveByName("仓管小周");
+        rec6.setWarehouseReceiveTime(LocalDateTime.now().minusMinutes(20));
+        rec6.setWarehouseRemark("内部仓库验货备注");
+        rec6.setProductionStartTime(LocalDateTime.now().minusHours(4));
+        rec6.setProductionFinishTime(LocalDateTime.now().minusMinutes(10));
+
+        ShopOrderCustomization rec4 = buildCustomizationRow(13L, order4Id,
+                ShopOrderCustomizationStatusEnum.COMPLETED.getCode());
+
+        when(shopOrderMapper.selectActiveListByUid(userId)).thenReturn(List.of(order3, order6, order4));
+        when(shopOrderCustomizationMapper.selectActiveByOrderIds(any())).thenReturn(List.of(rec3, rec6, rec4));
+
+        PageResult<ShopFrontOrderVO> frontPage = shopOrderService.frontPageForUser(userId, new ShopOrderDTO.FrontList());
+        assertEquals(3, frontPage.getRows().size());
+        assertEquals("定制键帽生产中", frontPage.getRows().get(0).getCustomizationSummaryText());
+        assertEquals("键帽已寄回仓库待组装", frontPage.getRows().get(1).getCustomizationSummaryText());
+        assertEquals("定制键帽已组装完成", frontPage.getRows().get(2).getCustomizationSummaryText());
+
+        when(shopOrderMapper.selectByOrderNoAndUid(order6No, userId)).thenReturn(order6);
+        when(shopOrderMapper.selectByOrderNo(order6No)).thenReturn(order6);
+        when(shopOrderCustomizationMapper.selectActiveByOrderId(order6Id)).thenReturn(List.of(rec6));
+        when(shopOrderAfterSaleMapper.selectActiveByOrderId(order6Id)).thenReturn(null);
+
+        List<ShopOrderStatusVO> rawTimeline = List.of(
+                buildStatusVO(1L, order6Id, ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_SUBMIT,
+                        ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_SUBMIT, LocalDateTime.now().minusHours(6)),
+                buildStatusVO(2L, order6Id, ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_APPROVE,
+                        "客制化图案审核通过，已生成键帽工单[GD202612080012]派发厂家：深圳内部机密键帽厂", LocalDateTime.now().minusHours(5)),
+                buildStatusVO(3L, order6Id, ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_KEYCAP_SHIPPED,
+                        "定制键帽已由工厂寄回仓库（物流：顺丰速运 SF999888777）", LocalDateTime.now().minusHours(3)),
+                buildStatusVO(4L, order6Id, ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_REWORK,
+                        "仓库验收定制键帽不合格，已退回厂家重做：内部质检色差", LocalDateTime.now().minusHours(2)),
+                buildStatusVO(5L, order6Id, ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_COMPLETE,
+                        ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_COMPLETE, LocalDateTime.now().minusHours(1))
+        );
+        when(shopOrderStatusService.list(any(ShopOrderStatusDTO.ListQuery.class)))
+                .thenAnswer(inv -> new ArrayList<>(rawTimeline.stream().map(src -> {
+                    ShopOrderStatusVO copy = new ShopOrderStatusVO();
+                    copy.setId(src.getId());
+                    copy.setOid(src.getOid());
+                    copy.setChangeType(src.getChangeType());
+                    copy.setChangeMessage(src.getChangeMessage());
+                    copy.setCreateTime(src.getCreateTime());
+                    return copy;
+                }).toList()));
+
+        ShopFrontOrderDetailVO frontDetail = shopOrderService.frontDetailForUser(userId, order6No);
+        assertEquals("键帽已寄回仓库待组装", frontDetail.getCustomizationSummaryText());
+        assertNotNull(frontDetail.getCustomizationList());
+        assertEquals(1, frontDetail.getCustomizationList().size());
+
+        ShopOrderCustomizationVO frontCustom = frontDetail.getCustomizationList().get(0);
+        assertEquals("DZ202612040012", frontCustom.getCustomNo());
+        assertEquals("GD202612080012", frontCustom.getWorkOrderNo());
+        assertEquals("键帽已寄回仓库待组装", frontCustom.getStatusText());
+        assertEquals("ESC 键图案居中", frontCustom.getCustomRemark());
+        assertNotNull(frontCustom.getReturnShipTime());
+        assertNotNull(frontCustom.getWarehouseReceiveTime());
+        assertNotNull(frontCustom.getProductionFinishTime());
+
+        // All internal fields must be stripped for buyer
+        assertNull(frontCustom.getAuditRemark());
+        assertNull(frontCustom.getAuditBy());
+        assertNull(frontCustom.getAuditByName());
+        assertNull(frontCustom.getFactoryName());
+        assertNull(frontCustom.getFactoryContact());
+        assertNull(frontCustom.getFactoryOrderNo());
+        assertNull(frontCustom.getWarehouseReturnAddress());
+        assertNull(frontCustom.getReturnExpressCompany());
+        assertNull(frontCustom.getReturnTrackingNo());
+        assertNull(frontCustom.getWarehouseReceiveBy());
+        assertNull(frontCustom.getWarehouseReceiveByName());
+        assertNull(frontCustom.getWarehouseRemark());
+        assertNull(frontCustom.getFactoryRemark());
+
+        // Buyer timeline must sanitize custom_approve, custom_keycap_shipped, custom_rework
+        Map<String, String> frontMessagesByType = frontDetail.getOrderStatusList().stream()
+                .collect(java.util.stream.Collectors.toMap(ShopOrderStatusVO::getChangeType, ShopOrderStatusVO::getChangeMessage));
+        assertEquals(ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_SUBMIT,
+                frontMessagesByType.get(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_SUBMIT));
+        assertEquals("客制化图案审核通过，定制键帽已排产",
+                frontMessagesByType.get(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_APPROVE));
+        assertEquals("定制键帽已由工厂寄出，发往组装仓库",
+                frontMessagesByType.get(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_KEYCAP_SHIPPED));
+        assertEquals("定制键帽质量复核调整中",
+                frontMessagesByType.get(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_REWORK));
+        assertEquals(ShopOrderStatusConstant.CHANGE_MESSAGE_CUSTOM_COMPLETE,
+                frontMessagesByType.get(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_COMPLETE));
+
+        // Admin detail remains unsanitized with full internal fields and admin statusText
+        ShopOrderAdminDetailVO adminDetail = shopOrderService.adminDetail(order6No);
+        ShopOrderCustomizationVO adminCustom = adminDetail.getCustomizationList().get(0);
+        assertEquals("键帽已寄回待签收", adminCustom.getStatusText());
+        assertEquals("深圳内部机密键帽厂", adminCustom.getFactoryName());
+        assertEquals("张厂长 13800138000", adminCustom.getFactoryContact());
+        assertEquals("SF999888777", adminCustom.getReturnTrackingNo());
+        assertEquals("内部仓库回寄地址 18 号", adminCustom.getWarehouseReturnAddress());
+        assertEquals("内部仓库验货备注", adminCustom.getWarehouseRemark());
+        Map<String, String> adminMessagesByType = adminDetail.getOrderStatusList().stream()
+                .collect(java.util.stream.Collectors.toMap(ShopOrderStatusVO::getChangeType, ShopOrderStatusVO::getChangeMessage));
+        assertTrue(adminMessagesByType.get(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_APPROVE).contains("深圳内部机密键帽厂"));
+        assertTrue(adminMessagesByType.get(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_KEYCAP_SHIPPED).contains("SF999888777"));
+        assertTrue(adminMessagesByType.get(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_REWORK).contains("内部质检色差"));
+    }
+
+    private static ShopOrderStatusVO buildStatusVO(Long id, Long oid, String type, String message, LocalDateTime createTime) {
+        ShopOrderStatusVO vo = new ShopOrderStatusVO();
+        vo.setId(id);
+        vo.setOid(oid);
+        vo.setChangeType(type);
+        vo.setChangeMessage(message);
+        vo.setCreateTime(createTime);
+        return vo;
     }
 
     private static ShopOrderDTO.Create baseCreateDto(String preOrderNo,

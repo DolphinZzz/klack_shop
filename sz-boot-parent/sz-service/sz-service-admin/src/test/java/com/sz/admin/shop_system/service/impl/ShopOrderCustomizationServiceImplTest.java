@@ -156,7 +156,7 @@ class ShopOrderCustomizationServiceImplTest {
             blankFactory.setFactoryName("   ");
             assertThrows(BusinessException.class, () -> service.approve(1L, blankFactory));
 
-            for (int invalidStatus : List.of(0, 2, 3, 4, 5)) {
+            for (int invalidStatus : List.of(0, 2, 3, 4, 5, 6)) {
                 ShopOrderCustomization wrongState = buildRecord(1L, 100L, 10L, invalidStatus, 0);
                 when(shopOrderCustomizationMapper.selectActiveById(1L)).thenReturn(wrongState);
                 ShopOrderCustomizationDTO.Approve validApprove = new ShopOrderCustomizationDTO.Approve();
@@ -164,7 +164,7 @@ class ShopOrderCustomizationServiceImplTest {
                 assertThrows(BusinessException.class, () -> service.approve(1L, validApprove));
             }
 
-            // Approve 1 -> 3 success
+            // Approve 1 -> 3 success (generates GD workOrderNo and saves factoryContact / warehouseReturnAddress)
             ShopOrderCustomization pendingAudit = buildRecord(1L, 100L, 10L,
                     ShopOrderCustomizationStatusEnum.PENDING_AUDIT.getCode(), 1);
             ShopOrder paidOrder = buildOrder(100L, "ORDER100", 10L, 1, 0);
@@ -174,6 +174,8 @@ class ShopOrderCustomizationServiceImplTest {
 
             ShopOrderCustomizationDTO.Approve approveDto = new ShopOrderCustomizationDTO.Approve();
             approveDto.setFactoryName(" 深圳键帽工坊 ");
+            approveDto.setFactoryContact(" 张工 13800138000 ");
+            approveDto.setWarehouseReturnAddress(" 广东省深圳市南山区科技园仓库 收件人王仓 13900009999 ");
             approveDto.setFactoryOrderNo("FAC-20261204");
             approveDto.setAuditRemark("清晰度合格");
             approveDto.setFactoryRemark("热升华五面印刷");
@@ -183,7 +185,11 @@ class ShopOrderCustomizationServiceImplTest {
             verify(shopOrderCustomizationMapper).updateByIdAndVersion(approveCaptor.capture(), eq(1), eq(1));
             ShopOrderCustomization approvedUpdate = approveCaptor.getValue();
             assertEquals(ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode(), approvedUpdate.getStatus());
+            assertNotNull(approvedUpdate.getWorkOrderNo());
+            assertTrue(approvedUpdate.getWorkOrderNo().startsWith("GD"));
             assertEquals("深圳键帽工坊", approvedUpdate.getFactoryName());
+            assertEquals("张工 13800138000", approvedUpdate.getFactoryContact());
+            assertEquals("广东省深圳市南山区科技园仓库 收件人王仓 13900009999", approvedUpdate.getWarehouseReturnAddress());
             assertEquals("FAC-20261204", approvedUpdate.getFactoryOrderNo());
             assertEquals("清晰度合格", approvedUpdate.getAuditRemark());
             assertEquals("热升华五面印刷", approvedUpdate.getFactoryRemark());
@@ -214,33 +220,41 @@ class ShopOrderCustomizationServiceImplTest {
             assertEquals("图片分辨率过低，请上传高清原图", rejectCaptor.getValue().getRejectReason());
             assertEquals(99L, rejectCaptor.getValue().getAuditBy());
 
-            // Complete: 3 -> 4 records finish time, invalid source status throws
+            // Complete: strictly requires KEYCAPS_SHIPPED (6) -> COMPLETED (4), rejects IN_PRODUCTION (3)
             ShopOrderCustomization wrongComplete = buildRecord(3L, 102L, 10L,
-                    ShopOrderCustomizationStatusEnum.PENDING_AUDIT.getCode(), 0);
+                    ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode(), 0);
             when(shopOrderCustomizationMapper.selectActiveById(3L)).thenReturn(wrongComplete);
             assertThrows(BusinessException.class, () -> service.complete(3L, new ShopOrderCustomizationDTO.Complete()));
 
-            ShopOrderCustomization inProduction = buildRecord(4L, 103L, 10L,
-                    ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode(), 3);
-            inProduction.setFactoryName("深圳键帽工坊");
-            when(shopOrderCustomizationMapper.selectActiveById(4L)).thenReturn(inProduction);
+            ShopOrderCustomization keycapsShipped = buildRecord(4L, 103L, 10L,
+                    ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode(), 3);
+            keycapsShipped.setWorkOrderNo("GD202612080001");
+            keycapsShipped.setFactoryName("深圳键帽工坊");
+            keycapsShipped.setWarehouseRemark("上次重做原因");
+            when(shopOrderCustomizationMapper.selectActiveById(4L)).thenReturn(keycapsShipped);
             when(shopOrderMapper.selectOneById(103L)).thenReturn(buildOrder(103L, "ORDER103", 10L, 1, 0));
-            when(shopOrderCustomizationMapper.updateByIdAndVersion(any(), eq(3), eq(3))).thenReturn(1);
+            when(shopOrderCustomizationMapper.updateByIdAndVersion(any(), eq(3), eq(6))).thenReturn(1);
 
             ShopOrderCustomizationDTO.Complete completeDto = new ShopOrderCustomizationDTO.Complete();
+            completeDto.setWarehouseRemark("开箱验收合格并已装机");
             completeDto.setFactoryRemark("质检通过已入库");
             service.complete(4L, completeDto);
 
             ArgumentCaptor<ShopOrderCustomization> completeCaptor = ArgumentCaptor.forClass(ShopOrderCustomization.class);
-            verify(shopOrderCustomizationMapper).updateByIdAndVersion(completeCaptor.capture(), eq(3), eq(3));
+            verify(shopOrderCustomizationMapper).updateByIdAndVersion(completeCaptor.capture(), eq(3), eq(6));
             assertEquals(ShopOrderCustomizationStatusEnum.COMPLETED.getCode(), completeCaptor.getValue().getStatus());
+            assertEquals("开箱验收合格并已装机", completeCaptor.getValue().getWarehouseRemark());
             assertEquals("质检通过已入库", completeCaptor.getValue().getFactoryRemark());
+            assertEquals(99L, completeCaptor.getValue().getWarehouseReceiveBy());
+            assertEquals("审核员小李", completeCaptor.getValue().getWarehouseReceiveByName());
+            assertNotNull(completeCaptor.getValue().getWarehouseReceiveTime());
             assertNotNull(completeCaptor.getValue().getProductionFinishTime());
 
             ArgumentCaptor<ShopOrderStatus> logCaptor = ArgumentCaptor.forClass(ShopOrderStatus.class);
             verify(shopOrderStatusService, times(3)).save(logCaptor.capture());
             List<ShopOrderStatus> logs = logCaptor.getAllValues();
             assertEquals(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_APPROVE, logs.get(0).getChangeType());
+            assertTrue(logs.get(0).getChangeMessage().contains(approvedUpdate.getWorkOrderNo()));
             assertTrue(logs.get(0).getChangeMessage().contains("深圳键帽工坊"));
             assertEquals(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_REJECT, logs.get(1).getChangeType());
             assertTrue(logs.get(1).getChangeMessage().contains("图片分辨率过低"));
@@ -389,7 +403,7 @@ class ShopOrderCustomizationServiceImplTest {
         assertEquals(4, summaryMap.get(5L).getSummaryStatus());
         assertTrue(summaryMap.get(5L).getHasCustomization());
         assertTrue(summaryMap.get(5L).getAllCompleted());
-        assertEquals("制作完成", summaryMap.get(5L).getSummaryText());
+        assertEquals("已签收并组装完成", summaryMap.get(5L).getSummaryText());
 
         assertEquals(5, summaryMap.get(6L).getSummaryStatus());
         assertTrue(summaryMap.get(6L).getHasCustomization());
@@ -475,16 +489,19 @@ class ShopOrderCustomizationServiceImplTest {
 
     @Test
     void updateFactory_completeConflict_detail_page_and_summarizeOrder() {
-        // updateFactory requires status == 3 and non-blank factoryName
+        // updateFactory requires status in (3, 6) and non-blank factoryName
         ShopOrderCustomization pendingAudit = buildRecord(30L, 600L, 12L, 1, 0);
         when(shopOrderCustomizationMapper.selectActiveById(30L)).thenReturn(pendingAudit);
         ShopOrderCustomizationDTO.UpdateFactory ufDto = new ShopOrderCustomizationDTO.UpdateFactory();
         ufDto.setFactoryName("苏州精密代工");
+        ufDto.setFactoryContact("李工 13800002222");
+        ufDto.setWarehouseReturnAddress("苏州市工业园区仓库 18 号");
         ufDto.setFactoryOrderNo("SZ-888");
         ufDto.setFactoryRemark("打样中");
         assertThrows(BusinessException.class, () -> service.updateFactory(30L, ufDto));
 
         ShopOrderCustomization inProd = buildRecord(31L, 601L, 12L, 3, 2);
+        inProd.setWorkOrderNo("GD202612080031");
         ShopOrder order = buildOrder(601L, "ORDER601", 12L, 1, 0);
         order.setRealName("王五");
         order.setUserPhone("13900001111");
@@ -497,33 +514,63 @@ class ShopOrderCustomizationServiceImplTest {
 
         ArgumentCaptor<ShopOrderCustomization> ufCaptor = ArgumentCaptor.forClass(ShopOrderCustomization.class);
         verify(shopOrderCustomizationMapper).updateByIdAndVersion(ufCaptor.capture(), eq(2), eq(3));
+        assertEquals("GD202612080031", ufCaptor.getValue().getWorkOrderNo());
         assertEquals("苏州精密代工", ufCaptor.getValue().getFactoryName());
+        assertEquals("李工 13800002222", ufCaptor.getValue().getFactoryContact());
+        assertEquals("苏州市工业园区仓库 18 号", ufCaptor.getValue().getWarehouseReturnAddress());
         assertEquals("SZ-888", ufCaptor.getValue().getFactoryOrderNo());
         assertEquals("打样中", ufCaptor.getValue().getFactoryRemark());
 
-        // complete optimistic lock failure writes no status log
-        when(shopOrderCustomizationMapper.updateByIdAndVersion(any(), eq(2), eq(3))).thenReturn(0);
+        // complete on status 3 is rejected; complete on status 6 optimistic lock failure writes no status log
         assertThrows(BusinessException.class, () -> service.complete(31L, null));
+        ShopOrderCustomization shipped = buildRecord(32L, 601L, 12L, 6, 4);
+        when(shopOrderCustomizationMapper.selectActiveById(32L)).thenReturn(shipped);
+        when(shopOrderCustomizationMapper.updateByIdAndVersion(any(), eq(4), eq(6))).thenReturn(0);
+        assertThrows(BusinessException.class, () -> service.complete(32L, null));
         verify(shopOrderStatusService, never()).save(any());
 
-        // detail enriches order fields and statusText
+        // detail enriches order fields, work-order fields, and statusText
+        inProd.setFactoryName("苏州精密代工");
+        inProd.setFactoryContact("李工 13800002222");
+        inProd.setWarehouseReturnAddress("苏州市工业园区仓库 18 号");
+        inProd.setReturnExpressCompany("顺丰速运");
+        inProd.setReturnTrackingNo("SF1234567890");
+        inProd.setReturnShipTime(LocalDateTime.now().minusHours(2));
+        inProd.setWarehouseReceiveBy(99L);
+        inProd.setWarehouseReceiveByName("仓库管理员");
+        inProd.setWarehouseReceiveTime(LocalDateTime.now().minusHours(1));
+        inProd.setWarehouseRemark("核验中");
         ShopOrderCustomizationVO detail = service.detail(31L);
-        assertEquals("厂家定制中", detail.getStatusText());
+        assertEquals("键帽工单生产中", detail.getStatusText());
+        assertEquals("GD202612080031", detail.getWorkOrderNo());
+        assertEquals("李工 13800002222", detail.getFactoryContact());
+        assertEquals("苏州市工业园区仓库 18 号", detail.getWarehouseReturnAddress());
+        assertEquals("顺丰速运", detail.getReturnExpressCompany());
+        assertEquals("SF1234567890", detail.getReturnTrackingNo());
+        assertNotNull(detail.getReturnShipTime());
+        assertEquals(99L, detail.getWarehouseReceiveBy());
+        assertEquals("仓库管理员", detail.getWarehouseReceiveByName());
+        assertNotNull(detail.getWarehouseReceiveTime());
+        assertEquals("核验中", detail.getWarehouseRemark());
         assertEquals("王五", detail.getRealName());
         assertEquals(1, detail.getPaid());
         assertEquals(0, detail.getOrderStatus());
 
-        // page fills statusText
+        // page fills statusText and normalizes workOrderNo / returnTrackingNo
         ShopOrderCustomizationVO pageRow = new ShopOrderCustomizationVO();
         pageRow.setId(31L);
         pageRow.setStatus(3);
         when(shopOrderCustomizationMapper.selectAdminPageList(any())).thenReturn(List.of(pageRow));
         ShopOrderCustomizationDTO.ListQuery query = new ShopOrderCustomizationDTO.ListQuery();
         query.setKeyword(" ORDER601 ");
+        query.setWorkOrderNo(" GD202612080031 ");
+        query.setReturnTrackingNo(" SF123456 ");
         PageResult<ShopOrderCustomizationVO> pageResult = service.page(query);
         assertEquals(1, pageResult.getRows().size());
-        assertEquals("厂家定制中", pageResult.getRows().get(0).getStatusText());
+        assertEquals("键帽工单生产中", pageResult.getRows().get(0).getStatusText());
         assertEquals("ORDER601", query.getKeyword());
+        assertEquals("GD202612080031", query.getWorkOrderNo());
+        assertEquals("SF123456", query.getReturnTrackingNo());
 
         // summarizeOrder
         when(shopOrderCustomizationMapper.selectActiveByOrderId(999L)).thenReturn(List.of());
@@ -540,11 +587,13 @@ class ShopOrderCustomizationServiceImplTest {
     }
 
     @Test
-    void reject_updateFactory_complete_requirePaidUnshippedParentOrder() {
+    void reject_updateFactory_shipKeycaps_rework_complete_requirePaidUnshippedParentOrder() {
         ShopOrderCustomization pendingAudit = buildRecord(40L, 700L, 15L,
                 ShopOrderCustomizationStatusEnum.PENDING_AUDIT.getCode(), 1);
         ShopOrderCustomization inProd = buildRecord(41L, 701L, 15L,
                 ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode(), 2);
+        ShopOrderCustomization shipped = buildRecord(42L, 702L, 15L,
+                ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode(), 3);
 
         ShopOrderCustomizationDTO.Reject rejectDto = new ShopOrderCustomizationDTO.Reject();
         rejectDto.setRejectReason("分辨率过低");
@@ -552,11 +601,19 @@ class ShopOrderCustomizationServiceImplTest {
         ShopOrderCustomizationDTO.UpdateFactory ufDto = new ShopOrderCustomizationDTO.UpdateFactory();
         ufDto.setFactoryName("深圳键帽工坊");
 
+        ShopOrderCustomizationDTO.ShipKeycaps shipDto = new ShopOrderCustomizationDTO.ShipKeycaps();
+        shipDto.setReturnExpressCompany("顺丰速运");
+        shipDto.setReturnTrackingNo("SF999");
+
+        ShopOrderCustomizationDTO.Rework reworkDto = new ShopOrderCustomizationDTO.Rework();
+        reworkDto.setReworkReason("ESC 键位偏色");
+
         ShopOrderCustomizationDTO.Complete completeDto = new ShopOrderCustomizationDTO.Complete();
-        completeDto.setFactoryRemark("已完成");
+        completeDto.setWarehouseRemark("签收并组装完成");
 
         when(shopOrderCustomizationMapper.selectActiveById(40L)).thenReturn(pendingAudit);
         when(shopOrderCustomizationMapper.selectActiveById(41L)).thenReturn(inProd);
+        when(shopOrderCustomizationMapper.selectActiveById(42L)).thenReturn(shipped);
 
         List<ShopOrder> invalidParentOrders = java.util.Arrays.asList(
                 null,
@@ -572,11 +629,188 @@ class ShopOrderCustomizationServiceImplTest {
 
             when(shopOrderMapper.selectOneById(701L)).thenReturn(invalidOrder);
             assertThrows(BusinessException.class, () -> service.updateFactory(41L, ufDto));
-            assertThrows(BusinessException.class, () -> service.complete(41L, completeDto));
+            assertThrows(BusinessException.class, () -> service.shipKeycaps(41L, shipDto));
+
+            when(shopOrderMapper.selectOneById(702L)).thenReturn(invalidOrder);
+            assertThrows(BusinessException.class, () -> service.rework(42L, reworkDto));
+            assertThrows(BusinessException.class, () -> service.complete(42L, completeDto));
         }
 
         verify(shopOrderCustomizationMapper, never()).updateByIdAndVersion(any(), any(), any());
         verify(shopOrderStatusService, never()).save(any());
+    }
+
+    @Test
+    void workOrderLifecycle_updateFactoryInStatus6_shipKeycaps_rework_complete_and_summaryPriority() {
+        LoginUser warehouseAdmin = buildAdminUser(108L, "仓管小周");
+        try (MockedStatic<LoginUtils> loginUtilsMock = mockStatic(LoginUtils.class)) {
+            loginUtilsMock.when(LoginUtils::getLoginUser).thenReturn(warehouseAdmin);
+
+            // 1. approve preserves existing workOrderNo if already set; generates GD... when blank
+            ShopOrderCustomization pendingWithoutWorkOrder = buildRecord(50L, 800L, 20L,
+                    ShopOrderCustomizationStatusEnum.PENDING_AUDIT.getCode(), 0);
+            when(shopOrderCustomizationMapper.selectActiveById(50L)).thenReturn(pendingWithoutWorkOrder);
+            when(shopOrderMapper.selectOneById(800L)).thenReturn(buildOrder(800L, "ORDER800", 20L, 1, 0));
+            when(shopOrderCustomizationMapper.updateByIdAndVersion(any(), eq(0), eq(1))).thenReturn(1);
+
+            ShopOrderCustomizationDTO.Approve approveDto = new ShopOrderCustomizationDTO.Approve();
+            approveDto.setFactoryName("广州热升华工厂");
+            approveDto.setFactoryContact("陈厂长 13700003333");
+            approveDto.setWarehouseReturnAddress("广州市天河区仓库 66 号");
+            service.approve(50L, approveDto);
+
+            ArgumentCaptor<ShopOrderCustomization> approveCaptor = ArgumentCaptor.forClass(ShopOrderCustomization.class);
+            verify(shopOrderCustomizationMapper).updateByIdAndVersion(approveCaptor.capture(), eq(0), eq(1));
+            String generatedWorkOrderNo = approveCaptor.getValue().getWorkOrderNo();
+            assertNotNull(generatedWorkOrderNo);
+            assertTrue(generatedWorkOrderNo.startsWith("GD"));
+
+            // 2. shipKeycaps: requires status 3 and non-blank returnExpressCompany, allows blank returnTrackingNo
+            ShopOrderCustomizationDTO.ShipKeycaps blankExpress = new ShopOrderCustomizationDTO.ShipKeycaps();
+            blankExpress.setReturnExpressCompany("   ");
+            assertThrows(BusinessException.class, () -> service.shipKeycaps(50L, blankExpress));
+
+            ShopOrderCustomization wrongShipState = buildRecord(50L, 800L, 20L,
+                    ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode(), 1);
+            when(shopOrderCustomizationMapper.selectActiveById(50L)).thenReturn(wrongShipState);
+            ShopOrderCustomizationDTO.ShipKeycaps validShip = new ShopOrderCustomizationDTO.ShipKeycaps();
+            validShip.setReturnExpressCompany(" 同城自送 ");
+            validShip.setReturnTrackingNo("   ");
+            validShip.setFactoryRemark("第一批送达");
+            assertThrows(BusinessException.class, () -> service.shipKeycaps(50L, validShip));
+
+            ShopOrderCustomization inProd = buildRecord(50L, 800L, 20L,
+                    ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode(), 1);
+            inProd.setWorkOrderNo(generatedWorkOrderNo);
+            inProd.setFactoryName("广州热升华工厂");
+            inProd.setFactoryOrderNo("GZ-001");
+            when(shopOrderCustomizationMapper.selectActiveById(50L)).thenReturn(inProd);
+            when(shopOrderCustomizationMapper.updateByIdAndVersion(any(), eq(1), eq(3))).thenReturn(1);
+
+            service.shipKeycaps(50L, validShip);
+            ArgumentCaptor<ShopOrderCustomization> shipCaptor = ArgumentCaptor.forClass(ShopOrderCustomization.class);
+            verify(shopOrderCustomizationMapper).updateByIdAndVersion(shipCaptor.capture(), eq(1), eq(3));
+            ShopOrderCustomization shippedUpdate = shipCaptor.getValue();
+            assertEquals(ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode(), shippedUpdate.getStatus());
+            assertEquals("同城自送", shippedUpdate.getReturnExpressCompany());
+            assertNull(shippedUpdate.getReturnTrackingNo());
+            assertEquals("GZ-001", shippedUpdate.getFactoryOrderNo());
+            assertEquals("第一批送达", shippedUpdate.getFactoryRemark());
+            assertNotNull(shippedUpdate.getReturnShipTime());
+
+            // 3. updateFactory succeeds in KEYCAPS_SHIPPED (6) as well
+            ShopOrderCustomization shippedState = buildRecord(50L, 800L, 20L,
+                    ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode(), 2);
+            shippedState.setWorkOrderNo(generatedWorkOrderNo);
+            shippedState.setReturnExpressCompany("同城自送");
+            shippedState.setReturnShipTime(LocalDateTime.now());
+            when(shopOrderCustomizationMapper.selectActiveById(50L)).thenReturn(shippedState);
+            when(shopOrderCustomizationMapper.updateByIdAndVersion(any(), eq(2), eq(6))).thenReturn(1);
+
+            ShopOrderCustomizationDTO.UpdateFactory ufIn6 = new ShopOrderCustomizationDTO.UpdateFactory();
+            ufIn6.setFactoryName("广州热升华工厂");
+            ufIn6.setFactoryContact("陈厂长 13700004444");
+            ufIn6.setWarehouseReturnAddress("广州市天河区仓库 88 号");
+            ufIn6.setFactoryOrderNo("GZ-002");
+            ufIn6.setFactoryRemark("补充地址");
+            service.updateFactory(50L, ufIn6);
+
+            ArgumentCaptor<ShopOrderCustomization> uf6Captor = ArgumentCaptor.forClass(ShopOrderCustomization.class);
+            verify(shopOrderCustomizationMapper).updateByIdAndVersion(uf6Captor.capture(), eq(2), eq(6));
+            assertEquals("陈厂长 13700004444", uf6Captor.getValue().getFactoryContact());
+            assertEquals("广州市天河区仓库 88 号", uf6Captor.getValue().getWarehouseReturnAddress());
+            assertEquals("同城自送", uf6Captor.getValue().getReturnExpressCompany());
+
+            // 4. rework: 6 -> 3 clears return logistics, preserves workOrderNo, writes warehouseRemark & admin
+            ShopOrderCustomizationDTO.Rework blankRework = new ShopOrderCustomizationDTO.Rework();
+            blankRework.setReworkReason("  ");
+            assertThrows(BusinessException.class, () -> service.rework(50L, blankRework));
+
+            ShopOrderCustomization shippedWithTracking = buildRecord(50L, 800L, 20L,
+                    ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode(), 3);
+            shippedWithTracking.setWorkOrderNo(generatedWorkOrderNo);
+            shippedWithTracking.setReturnExpressCompany("顺丰速运");
+            shippedWithTracking.setReturnTrackingNo("SF111222");
+            shippedWithTracking.setReturnShipTime(LocalDateTime.now().minusHours(1));
+            when(shopOrderCustomizationMapper.selectActiveById(50L)).thenReturn(shippedWithTracking);
+            when(shopOrderCustomizationMapper.updateByIdAndVersion(any(), eq(3), eq(6))).thenReturn(1);
+
+            ShopOrderCustomizationDTO.Rework reworkDto = new ShopOrderCustomizationDTO.Rework();
+            reworkDto.setReworkReason("空格键印刷偏斜，退回重做");
+            reworkDto.setFactoryRemark("加急返修");
+            service.rework(50L, reworkDto);
+
+            ArgumentCaptor<ShopOrderCustomization> reworkCaptor = ArgumentCaptor.forClass(ShopOrderCustomization.class);
+            verify(shopOrderCustomizationMapper).updateByIdAndVersion(reworkCaptor.capture(), eq(3), eq(6));
+            ShopOrderCustomization reworked = reworkCaptor.getValue();
+            assertEquals(ShopOrderCustomizationStatusEnum.IN_PRODUCTION.getCode(), reworked.getStatus());
+            assertEquals(generatedWorkOrderNo, reworked.getWorkOrderNo());
+            assertNull(reworked.getReturnExpressCompany());
+            assertNull(reworked.getReturnTrackingNo());
+            assertNull(reworked.getReturnShipTime());
+            assertEquals("空格键印刷偏斜，退回重做", reworked.getWarehouseRemark());
+            assertEquals("加急返修", reworked.getFactoryRemark());
+            assertEquals(108L, reworked.getWarehouseReceiveBy());
+            assertEquals("仓管小周", reworked.getWarehouseReceiveByName());
+
+            // 5. Re-ship 3 -> 6 after rework succeeds with new logistics
+            reworked.setVersion(4);
+            when(shopOrderCustomizationMapper.selectActiveById(50L)).thenReturn(reworked);
+            when(shopOrderCustomizationMapper.updateByIdAndVersion(any(), eq(4), eq(3))).thenReturn(1);
+            ShopOrderCustomizationDTO.ShipKeycaps reshipDto = new ShopOrderCustomizationDTO.ShipKeycaps();
+            reshipDto.setReturnExpressCompany("中通快递");
+            reshipDto.setReturnTrackingNo("ZTO888999");
+            service.shipKeycaps(50L, reshipDto);
+
+            ArgumentCaptor<ShopOrderCustomization> reshipCaptor = ArgumentCaptor.forClass(ShopOrderCustomization.class);
+            verify(shopOrderCustomizationMapper).updateByIdAndVersion(reshipCaptor.capture(), eq(4), eq(3));
+            assertEquals(ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode(), reshipCaptor.getValue().getStatus());
+            assertEquals("中通快递", reshipCaptor.getValue().getReturnExpressCompany());
+            assertEquals("ZTO888999", reshipCaptor.getValue().getReturnTrackingNo());
+            assertEquals(generatedWorkOrderNo, reshipCaptor.getValue().getWorkOrderNo());
+
+            // 6. complete 6 -> 4 clears stale warehouseRemark if DTO remark is null
+            reshipCaptor.getValue().setVersion(5);
+            when(shopOrderCustomizationMapper.selectActiveById(50L)).thenReturn(reshipCaptor.getValue());
+            when(shopOrderCustomizationMapper.updateByIdAndVersion(any(), eq(5), eq(6))).thenReturn(1);
+            service.complete(50L, new ShopOrderCustomizationDTO.Complete());
+
+            ArgumentCaptor<ShopOrderCustomization> cleanCompleteCaptor = ArgumentCaptor.forClass(ShopOrderCustomization.class);
+            verify(shopOrderCustomizationMapper).updateByIdAndVersion(cleanCompleteCaptor.capture(), eq(5), eq(6));
+            assertEquals(ShopOrderCustomizationStatusEnum.COMPLETED.getCode(), cleanCompleteCaptor.getValue().getStatus());
+            assertNull(cleanCompleteCaptor.getValue().getWarehouseRemark());
+            assertEquals(108L, cleanCompleteCaptor.getValue().getWarehouseReceiveBy());
+            assertEquals("仓管小周", cleanCompleteCaptor.getValue().getWarehouseReceiveByName());
+            assertNotNull(cleanCompleteCaptor.getValue().getWarehouseReceiveTime());
+            assertNotNull(cleanCompleteCaptor.getValue().getProductionFinishTime());
+
+            ArgumentCaptor<ShopOrderStatus> statusLogCaptor = ArgumentCaptor.forClass(ShopOrderStatus.class);
+            verify(shopOrderStatusService, times(5)).save(statusLogCaptor.capture());
+            List<ShopOrderStatus> savedLogs = statusLogCaptor.getAllValues();
+            assertEquals(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_APPROVE, savedLogs.get(0).getChangeType());
+            assertEquals(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_KEYCAP_SHIPPED, savedLogs.get(1).getChangeType());
+            assertTrue(savedLogs.get(1).getChangeMessage().contains("同城自送"));
+            assertEquals(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_REWORK, savedLogs.get(2).getChangeType());
+            assertTrue(savedLogs.get(2).getChangeMessage().contains("空格键印刷偏斜"));
+            assertEquals(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_KEYCAP_SHIPPED, savedLogs.get(3).getChangeType());
+            assertTrue(savedLogs.get(3).getChangeMessage().contains("ZTO888999"));
+            assertEquals(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_COMPLETE, savedLogs.get(4).getChangeType());
+        }
+
+        // 7. computeSummary priority ranks 3 > 6 > 4
+        when(shopOrderCustomizationMapper.selectActiveByOrderIds(any())).thenReturn(List.of(
+                buildRecord(101L, 901L, 20L, 4, 0),
+                buildRecord(102L, 901L, 20L, 6, 0),
+                buildRecord(103L, 901L, 20L, 3, 0),
+                buildRecord(104L, 902L, 20L, 4, 0),
+                buildRecord(105L, 902L, 20L, 6, 0)
+        ));
+        Map<Long, OrderCustomizationSummary> summaryMap = service.summarizeByOrderIds(List.of(901L, 902L));
+        assertEquals(3, summaryMap.get(901L).getSummaryStatus());
+        assertFalse(summaryMap.get(901L).getAllCompleted());
+        assertEquals(6, summaryMap.get(902L).getSummaryStatus());
+        assertEquals("键帽已寄回待签收", summaryMap.get(902L).getSummaryText());
+        assertFalse(summaryMap.get(902L).getAllCompleted());
     }
 
     @Test
@@ -649,6 +883,20 @@ class ShopOrderCustomizationServiceImplTest {
                 .getDeclaredMethod("updateFactory", Long.class, ShopOrderCustomizationDTO.UpdateFactory.class)
                 .isAnnotationPresent(PutMapping.class));
 
+        Method shipKeycapsMethod = ServerOrderCustomizationController.class
+                .getDeclaredMethod("shipKeycaps", Long.class, ShopOrderCustomizationDTO.ShipKeycaps.class);
+        assertArrayEquals(new String[]{"shop.order.customization.production"},
+                shipKeycapsMethod.getAnnotation(SaCheckPermission.class).value());
+        assertTrue(shipKeycapsMethod.isAnnotationPresent(PostMapping.class));
+        assertArrayEquals(new String[]{"/{id}/ship-keycaps"}, shipKeycapsMethod.getAnnotation(PostMapping.class).value());
+
+        Method reworkMethod = ServerOrderCustomizationController.class
+                .getDeclaredMethod("rework", Long.class, ShopOrderCustomizationDTO.Rework.class);
+        assertArrayEquals(new String[]{"shop.order.customization.production"},
+                reworkMethod.getAnnotation(SaCheckPermission.class).value());
+        assertTrue(reworkMethod.isAnnotationPresent(PostMapping.class));
+        assertArrayEquals(new String[]{"/{id}/rework"}, reworkMethod.getAnnotation(PostMapping.class).value());
+
         assertArrayEquals(new String[]{"shop.order.customization.production"},
                 ServerOrderCustomizationController.class
                         .getDeclaredMethod("complete", Long.class, ShopOrderCustomizationDTO.Complete.class)
@@ -656,6 +904,17 @@ class ShopOrderCustomizationServiceImplTest {
         assertTrue(ServerOrderCustomizationController.class
                 .getDeclaredMethod("complete", Long.class, ShopOrderCustomizationDTO.Complete.class)
                 .isAnnotationPresent(PostMapping.class));
+
+        ServerOrderCustomizationController serverController = new ServerOrderCustomizationController(mockService);
+        ShopOrderCustomizationDTO.ShipKeycaps shipDto = new ShopOrderCustomizationDTO.ShipKeycaps();
+        shipDto.setReturnExpressCompany("顺丰速运");
+        serverController.shipKeycaps(77L, shipDto);
+        verify(mockService).shipKeycaps(77L, shipDto);
+
+        ShopOrderCustomizationDTO.Rework reworkDto = new ShopOrderCustomizationDTO.Rework();
+        reworkDto.setReworkReason("颜色偏差");
+        serverController.rework(77L, reworkDto);
+        verify(mockService).rework(77L, reworkDto);
     }
 
     private LoginUser buildAdminUser(Long id, String nickname) {
