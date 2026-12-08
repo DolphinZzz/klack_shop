@@ -273,4 +273,54 @@ class ShopProductCustomizationPropagationTest {
         assertEquals(now, po.getWarehouseReceiveTime());
         assertEquals("键帽色差检验合格，已组装完成", po.getWarehouseRemark());
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void updateShouldPropagateIsCustomizableFlagsToAttrValues() {
+        ShopProductAttrDTO.Option optCustom = new ShopProductAttrDTO.Option();
+        optCustom.setOptionName("热升华定制键帽");
+        ShopProductAttrDTO.Option optNormal = new ShopProductAttrDTO.Option();
+        optNormal.setOptionName("原厂标准键帽");
+
+        ShopProductAttrDTO.Create attr = new ShopProductAttrDTO.Create();
+        attr.setAttrName("键帽方案");
+        attr.setOptionList(List.of(optCustom, optNormal));
+
+        ShopProductAttrDTO.Value customVal = new ShopProductAttrDTO.Value()
+                .setAttrArr(List.of("热升华定制键帽"))
+                .setStock(12)
+                .setPrice(new BigDecimal("599.00"))
+                .setIsDefault(true)
+                .setIsCustomizable(true);
+
+        ShopProductAttrDTO.Value normalVal = new ShopProductAttrDTO.Value()
+                .setAttrArr(List.of("原厂标准键帽"))
+                .setStock(30)
+                .setPrice(new BigDecimal("499.00"))
+                .setIsDefault(false)
+                .setIsCustomizable(false);
+
+        ShopProductDTO.Update dto = new ShopProductDTO.Update();
+        dto.setId(202L);
+        dto.setProductName("KlackCraft 75 更新版");
+        dto.setSliderImages(List.of("/img/updated.png"));
+        dto.setAttrList(List.of(attr));
+        dto.setAttrValueList(List.of(customVal, normalVal));
+
+        doReturn(true).when(service).updateById(any(ShopProduct.class));
+        when(productAttrService.saveBatch(any(List.class))).thenReturn(true);
+        when(productAttrValueService.saveBatch(any(List.class))).thenReturn(true);
+
+        service.update(dto);
+
+        ArgumentCaptor<List<ShopProductAttrValue>> skuCaptor = ArgumentCaptor.forClass(List.class);
+        verify(productAttrValueService).saveBatch(skuCaptor.capture());
+
+        List<ShopProductAttrValue> saved = skuCaptor.getValue();
+        assertEquals(2, saved.size());
+        assertEquals("热升华定制键帽", saved.get(0).getSku());
+        assertEquals(1, saved.get(0).getIsCustomizable());
+        assertEquals("原厂标准键帽", saved.get(1).getSku());
+        assertEquals(0, saved.get(1).getIsCustomizable());
+    }
 }

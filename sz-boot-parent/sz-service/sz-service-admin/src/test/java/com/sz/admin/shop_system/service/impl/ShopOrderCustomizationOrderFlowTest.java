@@ -957,6 +957,56 @@ class ShopOrderCustomizationOrderFlowTest {
         assertTrue(adminMessagesByType.get(ShopOrderStatusConstant.CHANGE_TYPE_CUSTOM_REWORK).contains("内部质检色差"));
     }
 
+    @Test
+    void updateToCancelled_cancelsPendingCustomizations_andDetailEnrichesCanDeliverFlag() {
+        Long cancelOrderId = 910L;
+        ShopOrder unpaidOrder = new ShopOrder();
+        unpaidOrder.setId(cancelOrderId);
+        unpaidOrder.setOrderId("ORD_CANCEL_910");
+        unpaidOrder.setPaid(0);
+        unpaidOrder.setStatus(0);
+
+        when(shopOrderMapper.selectOneById(cancelOrderId)).thenReturn(unpaidOrder);
+
+        ShopOrderDTO.Update cancelDto = new ShopOrderDTO.Update();
+        cancelDto.setId(cancelOrderId);
+        cancelDto.setStatus(5);
+
+        shopOrderService.update(cancelDto);
+
+        verify(shopOrderCustomizationMapper).cancelPendingByOrderId(cancelOrderId);
+
+        // Admin detail(id) enriches hasCustomization, summaryStatus, and canDeliver=false when status=6 (KEYCAPS_SHIPPED)
+        Long shippedKeycapOrderId = 911L;
+        ShopOrder paidPendingShip = new ShopOrder();
+        paidPendingShip.setId(shippedKeycapOrderId);
+        paidPendingShip.setOrderId("ORD_DETAIL_911");
+        paidPendingShip.setPaid(1);
+        paidPendingShip.setStatus(0);
+
+        when(shopOrderMapper.selectOneById(shippedKeycapOrderId)).thenReturn(paidPendingShip);
+        when(shopOrderCustomizationMapper.selectActiveByOrderIds(any())).thenReturn(List.of(
+                buildCustomizationRow(91L, shippedKeycapOrderId, ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode())
+        ));
+
+        ShopOrderVO detailBlocked = shopOrderService.detail(shippedKeycapOrderId);
+        assertEquals(Boolean.TRUE, detailBlocked.getHasCustomization());
+        assertEquals(ShopOrderCustomizationStatusEnum.KEYCAPS_SHIPPED.getCode(), detailBlocked.getCustomizationSummaryStatus());
+        assertEquals("键帽已寄回待签收", detailBlocked.getCustomizationSummaryText());
+        assertEquals(Boolean.FALSE, detailBlocked.getCanDeliver());
+
+        // Once status=4 (COMPLETED), detail(id) flips canDeliver to true
+        when(shopOrderCustomizationMapper.selectActiveByOrderIds(any())).thenReturn(List.of(
+                buildCustomizationRow(91L, shippedKeycapOrderId, ShopOrderCustomizationStatusEnum.COMPLETED.getCode())
+        ));
+
+        ShopOrderVO detailReady = shopOrderService.detail(shippedKeycapOrderId);
+        assertEquals(Boolean.TRUE, detailReady.getHasCustomization());
+        assertEquals(ShopOrderCustomizationStatusEnum.COMPLETED.getCode(), detailReady.getCustomizationSummaryStatus());
+        assertEquals("已签收并组装完成", detailReady.getCustomizationSummaryText());
+        assertEquals(Boolean.TRUE, detailReady.getCanDeliver());
+    }
+
     private static ShopOrderStatusVO buildStatusVO(Long id, Long oid, String type, String message, LocalDateTime createTime) {
         ShopOrderStatusVO vo = new ShopOrderStatusVO();
         vo.setId(id);

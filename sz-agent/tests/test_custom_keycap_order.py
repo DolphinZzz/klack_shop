@@ -933,3 +933,227 @@ async def test_recommend_order_handles_customizable_sku_upload_on_confirm_card()
         assert ok_res["turn_cards"][0]["payload"]["is_customizable"] is True
         assert ok_res["turn_cards"][0]["payload"]["custom_image_url"] == "https://cdn.klackshop.com/custom/rainy75.png"
         assert ok_res["turn_cards"][0]["payload"]["custom_remark"] == "ESC 键印猫爪"
+
+
+async def test_recommend_order_customizable_sku_rejects_bad_url_and_clears_remark():
+    """验证推荐流可客制化 SKU 拦截非法 URL（javascript: / /\\）且支持显式清空预填备注。"""
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.graph import END, START, StateGraph
+    from langgraph.types import Command
+    from app.agents.recommend_order import init_recommend_order_agent
+    from app.agents.schemas import CustomerAgentState
+
+    draft_payload = {
+        "draft_id": "draft-rec-custom-2",
+        "product_id": 201,
+        "product_name": "WOB rainy75 客制化三模",
+        "product_image": "https://img/rainy75.png",
+        "sku_id": 3001,
+        "sku_name": "秘银 / 定制键帽版",
+        "unit_price": "499.00",
+        "quantity": 1,
+        "freight_price": "0.00",
+        "total_pay_price": "499.00",
+        "address_id": "1653369465118961669",
+        "receiver_name": "张三",
+        "receiver_phone": "13800001111",
+        "receiver_address": "上海市浦东新区张江路1号",
+        "available_addresses": [
+            {
+                "id": "1653369465118961669",
+                "real_name": "张三",
+                "phone": "13800001111",
+                "full_address": "上海市浦东新区张江路1号",
+                "is_default": 1,
+            }
+        ],
+        "is_customizable": True,
+        "custom_image_url": "/oss/custom_keycap/prebound.png",
+        "custom_remark": "旧预填备注",
+    }
+
+    async def fake_shopping_advisor(state_input: dict[str, Any], config: Any = None):
+        return {
+            "messages": [
+                *state_input["messages"],
+                ToolMessage(
+                    content=json.dumps({"ok": True, "draft": draft_payload}, ensure_ascii=False),
+                    name="prepare_order_draft",
+                    tool_call_id="call-rec-custom-2",
+                ),
+                AIMessage(content="请在下方卡片确认定制信息。"),
+            ]
+        }
+
+    fake_mall = SimpleNamespace(
+        direct_create_order=AsyncMock(
+            return_value={
+                "orderNo": "ORD20261208002",
+                "payPrice": "499.00",
+                "remainingSeconds": 1800,
+                "paymentUrl": "/order_payment?orderNo=ORD20261208002",
+                "paid": 0,
+                "status": 0,
+            }
+        ),
+        list_user_addresses=AsyncMock(return_value=[]),
+    )
+
+    with (
+        patch(
+            "app.agents.recommend_order.create_agent",
+            return_value=SimpleNamespace(ainvoke=fake_shopping_advisor),
+        ),
+        patch("app.agents.recommend_order.get_mall_client", return_value=fake_mall),
+    ):
+        rec_subgraph = await init_recommend_order_agent(guest_mode=False)
+        wrapper = StateGraph(CustomerAgentState)
+        wrapper.add_node("recommend_order", rec_subgraph)
+        wrapper.add_edge(START, "recommend_order")
+        wrapper.add_edge("recommend_order", END)
+        graph = wrapper.compile(checkpointer=MemorySaver())
+
+        # 1. 非法协议 / 协议相对路径被拦截，不调用 direct_create_order
+        for idx, bad_url in enumerate(("javascript:alert(1)", "/\\evil.com/x.png")):
+            cfg_bad = {"configurable": {"thread_id": f"rec-custom-bad-{idx}", "user_id": 1001}}
+            await graph.ainvoke(
+                {"messages": [HumanMessage(content="买这把")], "user_id": 1001, "turn_cards": []},
+                config=cfg_bad,
+            )
+            bad_res = await graph.ainvoke(
+                Command(
+                    resume={
+                        "action": "confirm",
+                        "address_id": "1653369465118961669",
+                        "custom_image_url": bad_url,
+                    }
+                ),
+                config=cfg_bad,
+            )
+            assert "定制图案图片缺失或链接格式不合法" in str(bad_res["messages"][-1].content)
+        fake_mall.direct_create_order.assert_not_awaited()
+
+        # 2. 显式传入 custom_remark="" 清空预填备注（不回退到 "旧预填备注"）
+        cfg_clear = {"configurable": {"thread_id": "rec-custom-clear-remark", "user_id": 1001}}
+        await graph.ainvoke(
+            {"messages": [HumanMessage(content="买这把")], "user_id": 1001, "turn_cards": []},
+            config=cfg_clear,
+        )
+        clear_res = await graph.ainvoke(
+            Command(
+                resume={
+                    "action": "confirm",
+                    "address_id": "1653369465118961669",
+                    "custom_image_url": "/oss/custom_keycap/new.png",
+                    "custom_remark": "",
+                }
+            ),
+            config=cfg_clear,
+        )
+        fake_mall.direct_create_order.assert_awaited_once_with(
+            user_id=1001,
+            product_id=201,
+            sku_id=3001,
+            quantity=1,
+            address_id=1653369465118961669,
+            idempotency_key="draft-rec-custom-2",
+            custom_image_url="/oss/custom_keycap/new.png",
+            custom_remark=None,
+        )
+        assert clear_res["turn_cards"][0]["payload"]["custom_remark"] == ""
+
+
+async def test_recommend_order_non_customizable_sku_does_not_require_or_send_custom_image():
+    """验证普通非客制化 SKU 走推荐下单流时不需要上传图案，也不向后端传递定制参数。"""
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.graph import END, START, StateGraph
+    from langgraph.types import Command
+    from app.agents.recommend_order import init_recommend_order_agent
+    from app.agents.schemas import CustomerAgentState
+
+    regular_draft = {
+        "draft_id": "draft-rec-regular-1",
+        "product_id": 202,
+        "product_name": "ikbc C108 有线 108 键",
+        "product_image": "https://img/c108.png",
+        "sku_id": 3002,
+        "sku_name": "经典黑 / Cherry红轴",
+        "unit_price": "221.94",
+        "quantity": 1,
+        "freight_price": "0.00",
+        "total_pay_price": "221.94",
+        "address_id": "1653369465118961669",
+        "receiver_name": "张三",
+        "receiver_phone": "13800001111",
+        "receiver_address": "上海市浦东新区张江路1号",
+        "available_addresses": [
+            {
+                "id": "1653369465118961669",
+                "real_name": "张三",
+                "phone": "13800001111",
+                "full_address": "上海市浦东新区张江路1号",
+                "is_default": 1,
+            }
+        ],
+    }
+
+    async def fake_regular_advisor(state_input: dict[str, Any], config: Any = None):
+        return {
+            "messages": [
+                *state_input["messages"],
+                ToolMessage(
+                    content=json.dumps({"ok": True, "draft": regular_draft}, ensure_ascii=False),
+                    name="prepare_order_draft",
+                    tool_call_id="call-rec-regular-1",
+                ),
+                AIMessage(content="已生成普通订单确认卡片。"),
+            ]
+        }
+
+    fake_mall = SimpleNamespace(
+        direct_create_order=AsyncMock(
+            return_value={
+                "orderNo": "ORD20261208003",
+                "payPrice": "221.94",
+                "remainingSeconds": 1800,
+                "paymentUrl": "/order_payment?orderNo=ORD20261208003",
+                "paid": 0,
+                "status": 0,
+            }
+        ),
+        list_user_addresses=AsyncMock(return_value=[]),
+    )
+
+    with (
+        patch(
+            "app.agents.recommend_order.create_agent",
+            return_value=SimpleNamespace(ainvoke=fake_regular_advisor),
+        ),
+        patch("app.agents.recommend_order.get_mall_client", return_value=fake_mall),
+    ):
+        rec_subgraph = await init_recommend_order_agent(guest_mode=False)
+        wrapper = StateGraph(CustomerAgentState)
+        wrapper.add_node("recommend_order", rec_subgraph)
+        wrapper.add_edge(START, "recommend_order")
+        wrapper.add_edge("recommend_order", END)
+        graph = wrapper.compile(checkpointer=MemorySaver())
+
+        cfg = {"configurable": {"thread_id": "rec-regular-ok", "user_id": 1001}}
+        await graph.ainvoke(
+            {"messages": [HumanMessage(content="买这把 C108")], "user_id": 1001, "turn_cards": []},
+            config=cfg,
+        )
+        res = await graph.ainvoke(
+            Command(resume={"action": "confirm", "address_id": "1653369465118961669"}),
+            config=cfg,
+        )
+        fake_mall.direct_create_order.assert_awaited_once_with(
+            user_id=1001,
+            product_id=202,
+            sku_id=3002,
+            quantity=1,
+            address_id=1653369465118961669,
+            idempotency_key="draft-rec-regular-1",
+        )
+        assert res["turn_cards"][0]["card_type"] == "order_created"
+        assert "is_customizable" not in res["turn_cards"][0]["payload"]

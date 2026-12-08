@@ -917,6 +917,89 @@ class ShopOrderCustomizationServiceImplTest {
         verify(mockService).rework(77L, reworkDto);
     }
 
+    @Test
+    void workOrderAndWarehouseActions_rejectOversizedFieldsBeforeTouchingDatabase() {
+        ShopOrderCustomizationDTO.Approve tooLongFactoryName = new ShopOrderCustomizationDTO.Approve();
+        tooLongFactoryName.setFactoryName("厂".repeat(121));
+        assertThrows(BusinessException.class, () -> service.approve(1L, tooLongFactoryName));
+
+        ShopOrderCustomizationDTO.Approve tooLongContact = new ShopOrderCustomizationDTO.Approve();
+        tooLongContact.setFactoryName("深圳键帽厂");
+        tooLongContact.setFactoryContact("联".repeat(121));
+        assertThrows(BusinessException.class, () -> service.approve(1L, tooLongContact));
+
+        ShopOrderCustomizationDTO.Approve tooLongReturnAddr = new ShopOrderCustomizationDTO.Approve();
+        tooLongReturnAddr.setFactoryName("深圳键帽厂");
+        tooLongReturnAddr.setWarehouseReturnAddress("址".repeat(301));
+        assertThrows(BusinessException.class, () -> service.approve(1L, tooLongReturnAddr));
+
+        ShopOrderCustomizationDTO.Approve tooLongFactoryOrderNo = new ShopOrderCustomizationDTO.Approve();
+        tooLongFactoryOrderNo.setFactoryName("深圳键帽厂");
+        tooLongFactoryOrderNo.setFactoryOrderNo("F".repeat(81));
+        assertThrows(BusinessException.class, () -> service.approve(1L, tooLongFactoryOrderNo));
+
+        ShopOrderCustomizationDTO.Approve tooLongAuditRemark = new ShopOrderCustomizationDTO.Approve();
+        tooLongAuditRemark.setFactoryName("深圳键帽厂");
+        tooLongAuditRemark.setAuditRemark("审".repeat(501));
+        assertThrows(BusinessException.class, () -> service.approve(1L, tooLongAuditRemark));
+
+        ShopOrderCustomizationDTO.UpdateFactory tooLongUpdateAddr = new ShopOrderCustomizationDTO.UpdateFactory();
+        tooLongUpdateAddr.setFactoryName("深圳键帽厂");
+        tooLongUpdateAddr.setWarehouseReturnAddress("仓".repeat(301));
+        assertThrows(BusinessException.class, () -> service.updateFactory(2L, tooLongUpdateAddr));
+
+        ShopOrderCustomizationDTO.ShipKeycaps tooLongExpress = new ShopOrderCustomizationDTO.ShipKeycaps();
+        tooLongExpress.setReturnExpressCompany("快".repeat(81));
+        assertThrows(BusinessException.class, () -> service.shipKeycaps(3L, tooLongExpress));
+
+        ShopOrderCustomizationDTO.ShipKeycaps tooLongTracking = new ShopOrderCustomizationDTO.ShipKeycaps();
+        tooLongTracking.setReturnExpressCompany("顺丰速运");
+        tooLongTracking.setReturnTrackingNo("S".repeat(81));
+        assertThrows(BusinessException.class, () -> service.shipKeycaps(3L, tooLongTracking));
+
+        ShopOrderCustomizationDTO.Rework tooLongReworkReason = new ShopOrderCustomizationDTO.Rework();
+        tooLongReworkReason.setReworkReason("退".repeat(501));
+        assertThrows(BusinessException.class, () -> service.rework(4L, tooLongReworkReason));
+
+        ShopOrderCustomizationDTO.Complete tooLongWarehouseRemark = new ShopOrderCustomizationDTO.Complete();
+        tooLongWarehouseRemark.setWarehouseRemark("验".repeat(501));
+        assertThrows(BusinessException.class, () -> service.complete(5L, tooLongWarehouseRemark));
+
+        ShopOrderCustomizationDTO.Complete tooLongFactoryRemark = new ShopOrderCustomizationDTO.Complete();
+        tooLongFactoryRemark.setFactoryRemark("备".repeat(501));
+        assertThrows(BusinessException.class, () -> service.complete(5L, tooLongFactoryRemark));
+
+        verify(shopOrderCustomizationMapper, never()).selectActiveById(any());
+        verify(shopOrderCustomizationMapper, never()).updateByIdAndVersion(any(), any(), any());
+    }
+
+    @Test
+    void approve_reusesExistingWorkOrderNoWhenAlreadyAssigned() {
+        ShopOrderCustomization pending = buildRecord(88L, 880L, 101L,
+                ShopOrderCustomizationStatusEnum.PENDING_AUDIT.getCode(), 0);
+        pending.setWorkOrderNo("GD20261208EXISTING0001");
+        ShopOrder paidOrder = buildOrder(880L, "ORD880", 101L, 1, 0);
+
+        when(shopOrderCustomizationMapper.selectActiveById(88L)).thenReturn(pending);
+        when(shopOrderMapper.selectOneById(880L)).thenReturn(paidOrder);
+        when(shopOrderCustomizationMapper.updateByIdAndVersion(
+                any(ShopOrderCustomization.class), eq(0), eq(ShopOrderCustomizationStatusEnum.PENDING_AUDIT.getCode())))
+                .thenReturn(1);
+
+        ShopOrderCustomizationDTO.Approve dto = new ShopOrderCustomizationDTO.Approve();
+        dto.setFactoryName("东莞键帽定制厂");
+
+        try (MockedStatic<LoginUtils> loginMock = mockStatic(LoginUtils.class)) {
+            loginMock.when(LoginUtils::getLoginUser).thenReturn(buildAdminUser(901L, "审核员A"));
+            service.approve(88L, dto);
+        }
+
+        ArgumentCaptor<ShopOrderCustomization> captor = ArgumentCaptor.forClass(ShopOrderCustomization.class);
+        verify(shopOrderCustomizationMapper).updateByIdAndVersion(
+                captor.capture(), eq(0), eq(ShopOrderCustomizationStatusEnum.PENDING_AUDIT.getCode()));
+        assertEquals("GD20261208EXISTING0001", captor.getValue().getWorkOrderNo());
+    }
+
     private LoginUser buildAdminUser(Long id, String nickname) {
         BaseUserInfo userInfo = new BaseUserInfo();
         userInfo.setId(id);
