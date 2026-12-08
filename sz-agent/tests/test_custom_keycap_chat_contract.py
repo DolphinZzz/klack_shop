@@ -47,7 +47,7 @@ def _parse_sse_json_frames(raw_text: str) -> list[tuple[str, object]]:
 
 
 def test_chat_and_client_body_image_url_validation():
-    """验证 ChatRequest / ClientChatBody 支持纯图片消息、限制最多 3 张、并拦截非法协议与空消息。"""
+    """验证 ChatRequest / ClientChatBody 支持纯图片消息、最多仅允许 1 张图片、并拦截非法协议与空消息。"""
     tid = uuid4()
 
     req_img_only = ChatRequest(thread_id=tid, message="", image_urls=["/oss/custom_keycap/1.png"])
@@ -58,15 +58,11 @@ def test_chat_and_client_body_image_url_validation():
     assert body_img_only.message == ""
     assert body_img_only.image_urls == ["https://cdn.example.com/keycap.webp"]
 
-    body_three = ClientChatBody(
+    body_one = ClientChatBody(
         message="请帮我定制",
-        image_urls=[
-            "/oss/custom_keycap/1.png",
-            "http://localhost:8080/2.jpg",
-            "https://cdn.example.com/3.png",
-        ],
+        image_urls=["/oss/custom_keycap/1.png"],
     )
-    assert len(body_three.image_urls) == 3
+    assert len(body_one.image_urls) == 1
 
     # 空消息 + 空图片列表必须失败
     with pytest.raises(ValidationError):
@@ -74,17 +70,17 @@ def test_chat_and_client_body_image_url_validation():
     with pytest.raises(ValidationError):
         ClientChatBody(message="   ", image_urls=[])
 
-    # 超过 3 张图片必须失败
+    # 超过 1 张图片必须失败（客制化图案最多仅允许上传 1 张）
     with pytest.raises(ValidationError):
         ChatRequest(
             thread_id=tid,
             message="定制",
-            image_urls=["/1.png", "/2.png", "/3.png", "/4.png"],
+            image_urls=["/1.png", "/2.png"],
         )
     with pytest.raises(ValidationError):
         ClientChatBody(
             message="定制",
-            image_urls=["/1.png", "/2.png", "/3.png", "/4.png"],
+            image_urls=["/1.png", "/2.png"],
         )
 
     # 非法协议 / 空 URL / 危险路径 / 空白或控制字符 / 超长 URL 必须失败
@@ -227,10 +223,7 @@ async def test_chat_service_image_message_state_merge_and_resume_forwarding():
                 ChatRequest(
                     thread_id=tid,
                     message="",
-                    image_urls=[
-                        "/oss/custom_keycap/1.png",
-                        "/oss/custom_keycap/2.png",
-                    ],
+                    image_urls=["/oss/custom_keycap/2.png"],
                 ),
             )
         ]
@@ -244,7 +237,7 @@ async def test_chat_service_image_message_state_merge_and_resume_forwarding():
     assert isinstance(sent_msg, HumanMessage)
     assert sent_msg.content == "我已上传定制图案，请帮我确认"
     assert sent_msg.additional_kwargs == {
-        "image_urls": ["/oss/custom_keycap/1.png", "/oss/custom_keycap/2.png"]
+        "image_urls": ["/oss/custom_keycap/2.png"]
     }
     assert graph_input["uploaded_custom_images"] == [
         "/oss/custom_keycap/0.png",

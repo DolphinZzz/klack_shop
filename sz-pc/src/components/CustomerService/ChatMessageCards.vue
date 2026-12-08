@@ -547,10 +547,11 @@ const onCancelOrder = () => {
             preview-teleported
           />
           <div class="cs-custom-preview-meta">
-            <div class="cs-custom-limit kc-mono">JPG / JPEG / PNG / WEBP · ≤ 10MB</div>
+            <div class="cs-custom-limit kc-mono">限传 1 张 · JPG / JPEG / PNG / WEBP · ≤ 10MB</div>
             <el-upload
               v-if="interruptStatus === 'pending'"
               action="#"
+              :multiple="false"
               :show-file-list="false"
               :disabled="resumingInterrupt || uploadingCustomImage"
               :accept="CUSTOMIZATION_ACCEPT"
@@ -570,6 +571,7 @@ const onCancelOrder = () => {
             <el-upload
               class="cs-custom-uploader"
               action="#"
+              :multiple="false"
               :show-file-list="false"
               :disabled="resumingInterrupt || uploadingCustomImage"
               :accept="CUSTOMIZATION_ACCEPT"
@@ -579,7 +581,7 @@ const onCancelOrder = () => {
               <div class="cs-custom-upload-box">
                 <el-icon class="cs-custom-upload-icon"><Plus /></el-icon>
                 <span>{{ uploadingCustomImage ? '图案上传中...' : '点击上传定制图案' }}</span>
-                <small>支持 jpg / jpeg / png / webp · ≤ 10MB</small>
+                <small>限传 1 张 · 支持 jpg / jpeg / png / webp · ≤ 10MB</small>
               </div>
             </el-upload>
           </template>

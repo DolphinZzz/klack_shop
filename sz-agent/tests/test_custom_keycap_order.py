@@ -511,13 +511,23 @@ async def test_custom_keycap_order_subgraph_autobind_resume_and_invalid_url_guar
                 s_resp = await client.post("/internal/cs/client/sessions", headers=headers, json={})
                 sid = s_resp.json()["id"]
 
-                # 1. 发送带图定制消息 -> 自动将 uploaded_custom_images[-1] 注入 interrupt draft["custom_image_url"]
-                chat_resp = await client.post(
+                # 1. 发送带图定制消息（最多 1 张；超过 1 张返回 422）-> 自动注入 interrupt draft["custom_image_url"]
+                too_many_resp = await client.post(
                     f"/internal/cs/client/sessions/{sid}/chat/stream",
                     headers=headers,
                     json={
                         "message": "帮我定制白色 K80",
                         "image_urls": ["/oss/custom_keycap/first.png", "/oss/custom_keycap/latest.png"],
+                    },
+                )
+                assert too_many_resp.status_code == 422
+
+                chat_resp = await client.post(
+                    f"/internal/cs/client/sessions/{sid}/chat/stream",
+                    headers=headers,
+                    json={
+                        "message": "帮我定制白色 K80",
+                        "image_urls": ["/oss/custom_keycap/latest.png"],
                     },
                 )
                 assert chat_resp.status_code == 200

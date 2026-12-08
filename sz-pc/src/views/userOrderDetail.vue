@@ -502,7 +502,7 @@ onMounted(async () => {
               <div v-if="canReuploadItem(item)" class="reupload-panel">
                 <div class="reupload-head">
                   <strong>重新上传图案</strong>
-                  <span class="kc-mono">JPG / JPEG / PNG / WEBP · ≤ 10MB</span>
+                  <span class="kc-mono">限传 1 张 · JPG / JPEG / PNG / WEBP · ≤ 10MB</span>
                 </div>
 
                 <div class="reupload-body">
@@ -518,6 +518,7 @@ onMounted(async () => {
                       <div class="reupload-preview-actions">
                         <el-upload
                           action="#"
+                          :multiple="false"
                           :show-file-list="false"
                           :disabled="ensureReuploadDraft(item).uploading || ensureReuploadDraft(item).submitting"
                           :accept="CUSTOMIZATION_ACCEPT"
@@ -542,6 +543,7 @@ onMounted(async () => {
                       v-else
                       class="reupload-uploader"
                       action="#"
+                      :multiple="false"
                       :show-file-list="false"
                       :disabled="ensureReuploadDraft(item).uploading || ensureReuploadDraft(item).submitting"
                       :accept="CUSTOMIZATION_ACCEPT"

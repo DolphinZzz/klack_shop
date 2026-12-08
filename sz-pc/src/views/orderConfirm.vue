@@ -722,7 +722,7 @@ onBeforeUnmount(() => {
                           {{ ensureCustomizationDraft(item.id).customImageUrl ? '已上传图案' : '必传图案' }}
                         </el-tag>
                       </div>
-                      <span class="custom-panel-limit kc-mono">JPG / JPEG / PNG / WEBP · ≤ 10MB</span>
+                      <span class="custom-panel-limit kc-mono">限传 1 张 · JPG / JPEG / PNG / WEBP · ≤ 10MB</span>
                     </div>
 
                     <div class="custom-panel-body">
@@ -739,6 +739,7 @@ onBeforeUnmount(() => {
                             <div class="custom-preview-actions">
                               <el-upload
                                 action="#"
+                                :multiple="false"
                                 :show-file-list="false"
                                 :disabled="ensureCustomizationDraft(item.id).uploading"
                                 :accept="CUSTOMIZATION_ACCEPT"
@@ -766,6 +767,7 @@ onBeforeUnmount(() => {
                           v-else
                           class="custom-uploader"
                           action="#"
+                          :multiple="false"
                           :show-file-list="false"
                           :disabled="ensureCustomizationDraft(item.id).uploading"
                           :accept="CUSTOMIZATION_ACCEPT"
@@ -775,7 +777,7 @@ onBeforeUnmount(() => {
                           <div class="custom-upload-empty">
                             <el-icon class="custom-upload-icon"><Plus /></el-icon>
                             <span>{{ ensureCustomizationDraft(item.id).uploading ? '图案上传中...' : '点击上传定制图案' }}</span>
-                            <small>点击选择文件，支持放大预览与替换</small>
+                            <small>仅支持上传 1 张图案，支持放大预览与替换</small>
                           </div>
                         </el-upload>
                       </div>

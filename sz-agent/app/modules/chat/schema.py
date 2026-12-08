@@ -5,7 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 MAX_IMAGE_URL_LENGTH = 512
-MAX_CHAT_IMAGE_COUNT = 3
+MAX_CHAT_IMAGE_COUNT = 1
 MAX_CUSTOM_REMARK_LENGTH = 500
 
 
