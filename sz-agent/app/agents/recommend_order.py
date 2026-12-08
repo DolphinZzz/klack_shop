@@ -26,6 +26,7 @@ from app.agents.shopping_tools import (
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.infra.mall_client import MallClientError, get_mall_client
+from app.modules.chat.schema import MAX_CUSTOM_REMARK_LENGTH, validate_image_url
 
 logger = get_logger(__name__)
 
@@ -39,8 +40,8 @@ SHOPPING_ADVISOR_SYSTEM_PROMPT = """
 3. 当用户明确表达购买意愿（如“帮我买这件”“下单这款”）时：
    - 先调用 `get_product_detail_and_skus` 核对实时库存与全部可选规格；
    - 若存在多个有货规格且用户尚未指定具体规格，先友好列出可选规格与价格请用户选择，不要自行猜测规格；
-   - 若仅有一个有货规格，或用户已明确指定规格与数量，调用 `prepare_order_draft` 生成待确认下单草稿。
-4. 严禁在用户点击确认卡片前声称“已下单成功”；调用 `prepare_order_draft` 成功后，仅代表生成待确认草稿，用户点击「确认创建订单」也只会创建**待支付订单（不会扣款或直接支付）**。严禁输出“点击确认下单完成支付”等误导说法，应明确提示用户在下方卡片核对商品规格、金额与收货地址并确认创建待支付订单，创建后再跳转收银台完成支付。
+   - 若仅有一个有货规格，或用户已明确指定规格与数量，调用 `prepare_order_draft` 生成待确认下单草稿（若所选规格支持键帽图案客制化，确认卡片内会自动展示图案上传框与备注栏，引导用户在卡片中上传图案后确认下单；普通规格则无需传图）。
+4. 严禁在用户点击确认卡片前声称“已下单成功”；调用 `prepare_order_draft` 成功后，仅代表生成待确认草稿，用户点击「确认创建订单」也只会创建**待支付订单（不会扣款或直接支付）**。严禁输出“点击确认下单完成支付”等误导说法，应明确提示用户在下方卡片核对商品规格、金额与收货地址（客制化款还需上传定制图案）并确认创建待支付订单，创建后再跳转收银台完成支付。
 5. 若工具返回 `no_address` 或 `has_address=False`（用户暂无收货地址），须如实提示用户当前尚未设置收货地址，并告知页面将自动引导跳转至「个人中心 - 收货地址」新增地址，添加完成后返回客服即可继续下单。
 6. 严禁由智能客服代为确认支付或操作扣款：你没有任何支付确认工具，也无权代用户确认付款。若用户要求“帮我支付”“直接确认付款”或“从余额扣款”，必须明确拒绝说明无法代为支付，并引导用户前往商城订单支付页面亲自完成付款。
 """.strip()
@@ -491,6 +492,40 @@ async def init_recommend_order_agent(*, guest_mode: bool = False) -> CompiledSta
                 "messages": [AIMessage(content="当前待确认下单草稿已失效，请重新挑选商品下单。")],
             }
 
+        is_customizable = bool(draft.get("is_customizable"))
+        validated_image_url: str | None = None
+        cleaned_remark = ""
+        final_custom_remark: str | None = None
+        if is_customizable:
+            raw_image_url = (
+                resume_payload.get("custom_image_url")
+                if isinstance(resume_payload, Mapping)
+                and resume_payload.get("custom_image_url") is not None
+                else draft.get("custom_image_url")
+            )
+            try:
+                validated_image_url = validate_image_url(raw_image_url)  # type: ignore[arg-type]
+            except ValueError:
+                return {
+                    **base_clear,
+                    "messages": [
+                        AIMessage(
+                            content="定制图案图片缺失或链接格式不合法，未能创建定制订单。请在下单确认卡片中上传有效的定制图案（支持 JPG/PNG/WEBP）后再确认下单。"
+                        )
+                    ],
+                }
+
+            if isinstance(resume_payload, Mapping) and resume_payload.get("custom_remark") is not None:
+                raw_remark: Any = resume_payload.get("custom_remark")
+            else:
+                raw_remark = draft.get("custom_remark")
+            cleaned_remark = (
+                str(raw_remark).strip()[:MAX_CUSTOM_REMARK_LENGTH]
+                if raw_remark is not None
+                else ""
+            )
+            final_custom_remark = cleaned_remark or None
+
         selected_address_id, addr_err = await _resolve_selected_address_or_error(
             draft,
             resume_payload,
@@ -504,17 +539,30 @@ async def init_recommend_order_agent(*, guest_mode: bool = False) -> CompiledSta
         sku_id_int = to_int(draft.get("sku_id"), 0)
         quantity_int = to_int(draft.get("quantity"), 1)
         try:
-            order_result = await get_mall_client().direct_create_order(
-                user_id=user_id,
-                product_id=product_id_int,
-                sku_id=sku_id_int,
-                quantity=quantity_int,
-                address_id=selected_address_id,
-                idempotency_key=str(draft["draft_id"]),
-            )
+            create_kwargs: dict[str, Any] = {
+                "user_id": user_id,
+                "product_id": product_id_int,
+                "sku_id": sku_id_int,
+                "quantity": quantity_int,
+                "address_id": selected_address_id,
+                "idempotency_key": str(draft["draft_id"]),
+            }
+            if is_customizable:
+                create_kwargs["custom_image_url"] = validated_image_url
+                create_kwargs["custom_remark"] = final_custom_remark
+            order_result = await get_mall_client().direct_create_order(**create_kwargs)
         except MallClientError as exc:
             return await _handle_direct_create_error(exc, user_id, base_clear)
 
+        extra_fields = (
+            {
+                "is_customizable": True,
+                "custom_image_url": validated_image_url,
+                "custom_remark": cleaned_remark,
+            }
+            if is_customizable
+            else None
+        )
         created_order, order_no, pay_price, address_line, countdown_hint = (
             _build_order_created_card_info(
                 order_result,
@@ -523,20 +571,26 @@ async def init_recommend_order_agent(*, guest_mode: bool = False) -> CompiledSta
                 product_id_int,
                 sku_id_int,
                 quantity_int,
+                extra_fields=extra_fields,
+            )
+        )
+        reply_text = (
+            (
+                f"已为您创建客制化待支付订单（订单号：**{order_no}**，应付金额：**¥{pay_price}**），"
+                f"{address_line}{countdown_hint}支付成功后订单将进入后台审图确认、下发键帽生产工单及仓库签收组装流程，组装完成后再安排发货。"
+                "出于资金安全，智能客服无法代为确认支付，正在为您跳转至商城支付页面，您也可点击下方「前往支付页面」完成付款。"
+            )
+            if is_customizable
+            else (
+                f"已为您创建待支付订单（订单号：**{order_no}**，应付金额：**¥{pay_price}**），"
+                f"{address_line}{countdown_hint}出于资金安全，智能客服无法代为确认支付，"
+                "正在为您跳转至商城支付页面，您也可点击下方「前往支付页面」完成付款。"
             )
         )
         return {
             **base_clear,
             "turn_cards": [{"card_type": "order_created", "payload": created_order}],
-            "messages": [
-                AIMessage(
-                    content=(
-                        f"已为您创建待支付订单（订单号：**{order_no}**，应付金额：**¥{pay_price}**），"
-                        f"{address_line}{countdown_hint}出于资金安全，智能客服无法代为确认支付，"
-                        "正在为您跳转至商城支付页面，您也可点击下方「前往支付页面」完成付款。"
-                    )
-                )
-            ],
+            "messages": [AIMessage(content=reply_text)],
         }
 
     def cancel_order_draft(state: CustomerAgentState) -> dict[str, Any]:

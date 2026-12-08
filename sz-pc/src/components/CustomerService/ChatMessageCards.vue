@@ -417,7 +417,17 @@ const onCancelOrder = () => {
                 @click="emit('quick-buy', item)"
               >
                 <el-icon><ShoppingBag /></el-icon>
-                <span>{{ item.stock <= 0 ? '暂时缺货' : isGuest ? '登录后下单' : '帮我买这件' }}</span>
+                <span>
+                  {{
+                    item.stock <= 0
+                      ? '暂时缺货'
+                      : isGuest
+                        ? '登录后下单'
+                        : item.has_customizable_sku === 1
+                          ? '定制下单'
+                          : '帮我买这件'
+                  }}
+                </span>
               </button>
             </div>
           </div>

@@ -451,13 +451,6 @@ async def _prepare_order_draft_impl(
             "message": msg,
         }
 
-    if not require_customizable and sku_customizable:
-        return {
-            "ok": False,
-            "reason": "customizable_sku_requires_image",
-            "message": "该规格为键帽客制化款，请先上传您的定制图案（或告知定制需求），我为您按定制流程创建订单。",
-        }
-
     sku_stock = to_int(matched_sku.get("stock"), 0)
     product_stock = to_optional_int(detail.get("stock"))
     if sku_stock < quantity or (product_stock is not None and product_stock < quantity):
@@ -533,7 +526,7 @@ async def _prepare_order_draft_impl(
         "receiver_address": selected_address["full_address"],
         "available_addresses": addresses,
     }
-    if require_customizable:
+    if require_customizable or sku_customizable:
         cleaned_remark = str(custom_remark or "").strip()[:MAX_CUSTOM_REMARK_LENGTH]
         draft["is_customizable"] = True
         draft["custom_image_url"] = None
@@ -541,7 +534,7 @@ async def _prepare_order_draft_impl(
         return {
             "ok": True,
             "draft": draft,
-            "message": "已生成待确认客制化下单草稿（尚未创建订单，也不会扣款），请提示用户在下方确认卡片中核对商品规格、定制图案、备注、金额与收货地址后点击确认创建待支付订单；严禁声称已下单或点击即可完成支付。",
+            "message": "已生成待确认客制化下单草稿（尚未创建订单，也不会扣款），请提示用户在下方确认卡片中上传定制键帽图案、核对备注、商品规格、金额与收货地址后点击确认创建待支付订单；严禁声称已下单或点击即可完成支付。",
         }
 
     return {
