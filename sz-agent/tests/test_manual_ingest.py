@@ -775,5 +775,455 @@ async def test_customer_graph_has_product_guide_node():
 
     assert "retrieve_product_guide" in PRODUCT_GUIDE_SYSTEM_PROMPT
     assert "严禁" in PRODUCT_GUIDE_SYSTEM_PROMPT
+    assert "Mac" in PRODUCT_GUIDE_SYSTEM_PROMPT
     graph = await init_customer_agent(None, guest_mode=True)
     assert "product_guide" in graph.get_graph().nodes
+
+
+def test_intent_router_mac_compatibility_prompt_and_model_followup_helper():
+    from app.agents.intent_router import SYSTEM_PROMPT, is_product_guide_model_followup
+
+    assert "Mac" in SYSTEM_PROMPT and "product_guide" in SYSTEM_PROMPT
+    assert "多轮上下文继承规则" in SYSTEM_PROMPT
+
+    assert is_product_guide_model_followup("V98Pro V3") is True
+    assert is_product_guide_model_followup("我的是 V98Pro V3") is True
+    assert is_product_guide_model_followup("型号是 S99Pro") is True
+
+    assert is_product_guide_model_followup("V98Pro V3 多少钱") is False
+    assert is_product_guide_model_followup("V98Pro V3 有货吗") is False
+    assert is_product_guide_model_followup("帮我推荐一款键盘") is False
+    assert is_product_guide_model_followup("我要下单 V98Pro V3") is False
+    assert is_product_guide_model_followup("这把键盘怎么退货") is False
+    assert is_product_guide_model_followup("") is False
+
+
+def test_route_node_product_guide_multiturn_keeps_guide_and_allows_shopping_switch():
+    from unittest.mock import patch
+
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from app.agents.intent_router import router as global_router
+    from app.agents.orchestrator import route_node
+    from app.agents.schemas import RouteResult
+
+    captured_contexts: list[str] = []
+
+    def _fake_route(_query: str, context: str) -> RouteResult:
+        captured_contexts.append(context)
+        return RouteResult(intent="recommend_order", reason="误判为商品咨询")
+
+    # 多轮：上一轮 product_guide 追问型号，本轮仅回复型号名 -> 保持 product_guide
+    with patch.object(global_router, "route", side_effect=_fake_route):
+        cmd_keep = route_node(
+            {
+                "active_workflow": "product_guide",
+                "messages": [
+                    HumanMessage(content="这键盘支持 Mac 吗"),
+                    AIMessage(content="请告诉我您的键盘型号，我帮您核对说明书。"),
+                    HumanMessage(content="V98Pro V3"),
+                ],
+            }
+        )
+    assert cmd_keep.goto == "product_guide"
+    assert cmd_keep.update["active_workflow"] == "product_guide"
+    assert "上一轮用户提问：这键盘支持 Mac 吗" in captured_contexts[0]
+
+    # 上一轮 product_guide，本轮明确询价/下单 -> 正常切换至 recommend_order
+    with patch.object(
+        global_router,
+        "route",
+        return_value=RouteResult(intent="recommend_order", reason="询价"),
+    ):
+        cmd_price = route_node(
+            {
+                "active_workflow": "product_guide",
+                "messages": [
+                    HumanMessage(content="V98Pro V3 支持 Mac 吗"),
+                    AIMessage(content="支持，按 FN+S 切换到 Mac 模式。"),
+                    HumanMessage(content="V98Pro V3 多少钱有货吗"),
+                ],
+            }
+        )
+    assert cmd_price.goto == "recommend_order"
+    assert cmd_price.update["active_workflow"] == "recommend_order"
+
+
+def test_parse_and_merge_realigns_misattached_panel_figures():
+    import json
+
+    from app.rag.manual_vision import merge_continuations, parse_vision_response
+
+    payload = {
+        "sections": [
+            {
+                "title": "01 包装清单",
+                "subsection": "",
+                "body": "1 V98Pro V3键盘*1\n2 USB-A转USB-C 线缆*1\n3 USB-A 接收器*1",
+                "questions": ["包装里有什么？"],
+                "keys": [],
+                "continues_previous": False,
+                "figures": [
+                    {
+                        "bbox": [40, 320, 950, 520],
+                        "caption": "键盘俯视图：左侧标注连接模式切换开关（WiFi图标、USB图标、BT图标），右侧标注指示灯区域（1、A、WiFi、BT）；下方标注USB-C接口位置。",
+                        "show_to_user": True,
+                    },
+                    {
+                        "bbox": [60, 720, 940, 820],
+                        "caption": "键盘侧视图，标注USB-C接口位置。",
+                        "show_to_user": True,
+                    },
+                ],
+            },
+            {
+                "title": "02 设置",
+                "subsection": "",
+                "body": (
+                    "连接模式切换开关:\n• WiFi图标 为2.4G无线模式\n• USB图标 为USB有线模式\n• BT图标 为蓝牙模式\n\n"
+                    "指示灯说明：\n• NUM数字键区指示灯\n• Capslock 指示灯\n\nUSB-C接口"
+                ),
+                "questions": ["模式开关怎么切换？"],
+                "keys": [],
+                "continues_previous": False,
+                "figures": [],
+            },
+        ]
+    }
+
+    parsed = parse_vision_response(json.dumps(payload, ensure_ascii=False), page=1, panel=2)
+    assert len(parsed) == 2
+    assert parsed[0].title == "01 包装清单" and parsed[0].figures == []
+    assert parsed[1].title == "02 设置" and len(parsed[1].figures) == 2
+
+    # 缓存反序列化后直接进 merge_continuations 同样能把错挂图归位到 02 设置
+    from app.rag.manual_vision import ManualFigure
+
+    sec01 = _section(
+        "01 包装清单",
+        body="1 键盘*1\n2 数据线*1",
+        figures=[
+            ManualFigure(
+                (40, 320, 950, 520),
+                "键盘俯视图：左侧标注连接模式切换开关（WiFi图标、USB图标、BT图标），右侧标注指示灯区域",
+                True,
+                1,
+                2,
+            )
+        ],
+        page=1,
+        panel=2,
+    )
+    sec02 = _section(
+        "02 设置",
+        body="连接模式切换开关：WiFi图标为2.4G，USB图标为有线，BT图标为蓝牙；指示灯说明",
+        page=1,
+        panel=2,
+    )
+    merged = merge_continuations([sec01, sec02])
+    assert merged[0].figures == []
+    assert len(merged[1].figures) == 1
+
+
+def test_merge_continuations_recovers_cross_panel_table_and_preserves_legit_table():
+    from app.rag.manual_vision import merge_continuations
+
+    # 场景 A：跨栏续接段（continues_previous=True, title=""）正常并入 08
+    table_part1 = "| 组合键 | WIN系统 | 单按 | Mac系统 |\n|---|---|---|---|\n| FN+F1 | 我的电脑 | F1 | 屏幕亮度减弱 |"
+    table_part2 = (
+        "| 组合键 | 功能说明 |\n|--------|----------|\n"
+        "| FN + ESC | 长按3s恢复出厂设置 |\n| FN + A | 切换至Windows系统 |\n| FN + S | 切换至Mac系统 |"
+    )
+    sec08_a = _section("08 FN+组合键多媒体功能", body=table_part1, keys=["FN+F1"], page=2, panel=1)
+    sec08_cont = _section("", body=table_part2, keys=["FN+A", "FN+S"], continues=True, page=2, panel=2)
+    sec09_a = _section("09 驱动简介", body="网页驱动/驱动下载：download.vgnlab.com.cn", page=2, panel=2)
+    merged_a = merge_continuations([sec08_a, sec08_cont, sec09_a])
+    assert len(merged_a) == 2
+    assert "FN+F1" in merged_a[0].body and "FN + S" in merged_a[0].body
+    assert "FN + S" not in merged_a[1].body
+
+    # 场景 B：兜底修复 VLM 把 08 续接表格错挂到 09 驱动简介末尾
+    sec08_b = _section("08 FN+组合键多媒体功能", body="表格如下：", page=2, panel=1)
+    sec09_b = _section(
+        "09 驱动简介",
+        body=f"网页驱动/驱动下载：download.vgnlab.com.cn\n\n1. 在浏览器打开网址\n2. 选择对应型号的驱动\n\n{table_part2}",
+        questions=["驱动在哪里下载？", "怎么切换Windows和Mac系统？"],
+        keys=["FN+ESC", "FN+A", "FN+S"],
+        page=2,
+        panel=2,
+    )
+    merged_b = merge_continuations([sec08_b, sec09_b])
+    assert len(merged_b) == 2
+    assert merged_b[0].title == "08 FN+组合键多媒体功能"
+    assert "FN + S | 切换至Mac系统" in merged_b[0].body
+    assert "FN+S" in merged_b[0].keys
+    assert "怎么切换Windows和Mac系统？" in merged_b[0].questions
+    assert merged_b[1].title == "09 驱动简介"
+    assert "download.vgnlab.com.cn" in merged_b[1].body
+    assert "FN + S" not in merged_b[1].body
+    assert "FN+S" not in merged_b[1].keys
+    assert "驱动在哪里下载？" in merged_b[1].questions
+
+    # 场景 C：同栏内 VLM 把 continues_previous=True 误排在新章节之后，仍应前置并归并回上一栏 08
+    merged_reordered = merge_continuations([sec08_a, sec09_a, sec08_cont])
+    assert len(merged_reordered) == 2
+    assert merged_reordered[0].title == "08 FN+组合键多媒体功能"
+    assert "FN+F1" in merged_reordered[0].body and "FN + S" in merged_reordered[0].body
+    assert merged_reordered[1].title == "09 驱动简介"
+    assert "FN + S" not in merged_reordered[1].body
+
+    # 场景 D：下一章节自身合法表格不应被错误剥离
+    sec_prev = _section("07 灯光自定义功能", body="按FN+~进入灯光自定义模式。", page=2, panel=1)
+    sec_specs = _section(
+        "08 参数规格",
+        body="基础参数：\n\n| 参数 | 数值 |\n|---|---|\n| 电池容量 | 4000mAh |",
+        page=2,
+        panel=2,
+    )
+    merged_c = merge_continuations([sec_prev, sec_specs])
+    assert "4000mAh" in merged_c[1].body and "4000mAh" not in merged_c[0].body
+
+
+def test_decorative_figures_and_slogans_filtered_while_keeping_functional_icons():
+    import json
+
+    from app.rag.manual_vision import is_decorative_caption, parse_vision_response
+
+    assert is_decorative_caption("艺术字 'POWER ON GAME ON'，浅绿色手写风格字体，位于页面中部偏下位置。") is True
+    assert is_decorative_caption("页脚横条 INSTRUCTIONS") is True
+    assert is_decorative_caption("品牌 Logo VGN") is True
+    assert is_decorative_caption("FN 键图标") is False
+    assert is_decorative_caption("键盘俯视图：左侧标注连接模式切换开关") is False
+    assert is_decorative_caption("组合键图示：FN键 + 右Ctrl键用于电量查询") is False
+
+    raw = json.dumps(
+        {
+            "sections": [
+                {
+                    "title": "10 常见疑难",
+                    "subsection": "",
+                    "body": "Q：WIN键无法使用？\n按FN+WIN解锁。\nPOWER ON GAME ON\nINSTRUCTIONS",
+                    "questions": ["WIN键锁了怎么办？"],
+                    "keys": ["FN+WIN"],
+                    "continues_previous": False,
+                    "figures": [
+                        {
+                            "bbox": [200, 600, 700, 800],
+                            "caption": "艺术字 'POWER ON GAME ON'，浅绿色手写风格字体，位于页面中部偏下位置。",
+                            "show_to_user": False,
+                        },
+                        {
+                            "bbox": [100, 900, 900, 960],
+                            "caption": "页脚横条 INSTRUCTIONS",
+                            "show_to_user": True,
+                        },
+                        {
+                            "bbox": [100, 200, 400, 350],
+                            "caption": "组合键图示：FN + WIN 解锁示意图",
+                            "show_to_user": True,
+                        },
+                    ],
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+    [sec] = parse_vision_response(raw, page=2, panel=3)
+    assert "POWER ON" not in sec.body and "INSTRUCTIONS" not in sec.body
+    assert [f.caption for f in sec.figures] == ["组合键图示：FN + WIN 解锁示意图"]
+
+
+@pytest.mark.asyncio
+async def test_reader_includes_previous_section_title_hint():
+    from app.rag.manual_vision import QwenVLManualReader
+
+    client = _fake_openai(['{"sections":[]}'])
+    await QwenVLManualReader(client=client, model="qwen3-vl-plus").read_panel(
+        _panel(page=2, panel=2, ref="参考文字"),
+        doc_title="V98Pro V3",
+        previous_section_title="08 FN+组合键多媒体功能",
+    )
+    user_text = client.chat.completions.create.call_args.kwargs["messages"][1]["content"][0]["text"]
+    assert "上一栏末尾章节：08 FN+组合键多媒体功能" in user_text
+    assert "continues_previous=true" in user_text
+
+
+@pytest.mark.asyncio
+async def test_reader_retries_when_section_body_omits_table():
+    import json
+
+    from app.rag.manual_vision import QwenVLManualReader
+
+    stub_resp = json.dumps(
+        {
+            "sections": [
+                {
+                    "title": "08 FN+组合键多媒体功能",
+                    "body": "",
+                    "keys": ["FN+F1", "FN+F2"],
+                    "questions": ["FN+F1是什么功能？"],
+                    "continues_previous": False,
+                    "figures": [],
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+    full_resp = json.dumps(
+        {
+            "sections": [
+                {
+                    "title": "08 FN+组合键多媒体功能",
+                    "body": "| 组合键 | 功能 |\n|---|---|\n| FN+F1 | 我的电脑 |",
+                    "keys": ["FN+F1"],
+                    "questions": ["FN+F1是什么功能？"],
+                    "continues_previous": False,
+                    "figures": [],
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+    long_ref = "08 FN+组合键多媒体功能\n" + ("FN+F1 我的电脑 FN+F2 浏览器主页\n" * 6)
+    client = _fake_openai([stub_resp, full_resp])
+    sections = await QwenVLManualReader(client=client, model="qwen3-vl-plus").read_panel(
+        _panel(page=2, panel=1, ref=long_ref),
+        doc_title="V98Pro V3",
+    )
+    assert client.chat.completions.create.call_count == 2
+    assert "| FN+F1 | 我的电脑 |" in sections[0].body
+
+
+def test_parse_drops_spurious_duplicate_continuation_in_same_panel():
+    import json
+
+    from app.rag.manual_vision import parse_vision_response
+
+    dup_body = "将模式开关拨动到【USB有线档】档位，插上线缆即可使用。"
+    raw = json.dumps(
+        {
+            "sections": [
+                {
+                    "title": "",
+                    "subsection": "",
+                    "body": dup_body,
+                    "continues_previous": True,
+                    "figures": [],
+                },
+                {
+                    "title": "03 连接模式",
+                    "subsection": "USB有线模式",
+                    "body": dup_body,
+                    "continues_previous": False,
+                    "figures": [],
+                },
+            ]
+        },
+        ensure_ascii=False,
+    )
+    parsed = parse_vision_response(raw, page=1, panel=3)
+    assert len(parsed) == 1
+    assert parsed[0].title == "03 连接模式" and parsed[0].subsection == "USB有线模式"
+
+
+@pytest.mark.asyncio
+async def test_retrieve_product_guide_supplements_related_diagram_parent(tmp_path):
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from uuid import uuid4
+
+    from app.agents.tools import retrieve_product_guide
+    from app.rag.models import ParentChunk
+    from app.rag.repository import ParentChunkRepository
+    from app.rag.retriever import ParentChunkRetriever, RetrievedParentResult
+
+    db_file = tmp_path / "retriever_img.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    session_factory = async_sessionmaker(
+        engine, class_=AsyncSession, expire_on_commit=False, autoflush=False
+    )
+
+    try:
+        async with session_factory() as session:
+            async with session.begin():
+                doc = await KbDocumentRepository(session).create(
+                    title="V98Pro V3-说明书-V1.1",
+                    category="product_guide",
+                    panels_per_page=4,
+                    status="INDEXED",
+                )
+                p_setup = ParentChunk(
+                    id=uuid4(),
+                    doc_id=doc.id,
+                    clause_name=doc.title,
+                    category="product_guide",
+                    section_path=[doc.title, "02 设置"],
+                    content="V98Pro V3-说明书-V1.1 > 02 设置\n连接模式切换开关: WiFi图标为2.4G，USB图标为USB有线模式，BT图标为蓝牙模式",
+                    source="m.pdf",
+                    filename="m.pdf",
+                    page=1,
+                    chunk_id="p-setup",
+                    chunk_index=1,
+                    total_chunks=2,
+                    chunk_size=60,
+                    metadata_json={
+                        "images": [
+                            {
+                                "url": "http://cdn/kb-assets/doc/s01-f0.png",
+                                "caption": "键盘俯视图：左侧标注连接模式切换开关（WiFi图标、USB图标、BT图标）",
+                            }
+                        ]
+                    },
+                )
+                p_wired = ParentChunk(
+                    id=uuid4(),
+                    doc_id=doc.id,
+                    clause_name=doc.title,
+                    category="product_guide",
+                    section_path=[doc.title, "03 连接模式", "USB有线模式"],
+                    content="V98Pro V3-说明书-V1.1 > 03 连接模式 > USB有线模式\n将模式开关拨动到【USB有线档（⊇图标）】档位即可使用。",
+                    source="m.pdf",
+                    filename="m.pdf",
+                    page=1,
+                    chunk_id="p-wired",
+                    chunk_index=2,
+                    total_chunks=2,
+                    chunk_size=60,
+                    metadata_json={"images": []},
+                )
+                ParentChunkRepository(session).add_all([p_setup, p_wired])
+
+        retriever = ParentChunkRetriever(
+            MagicMock(),
+            query_transformer=MagicMock(),
+            reranker=MagicMock(),
+            session_factory=session_factory,
+        )
+        retriever.retrieve = AsyncMock(  # type: ignore[method-assign]
+            return_value=[RetrievedParentResult(parent=p_wired, score=0.92)]
+        )
+
+        with patch("app.agents.tools.get_retriever", return_value=retriever):
+            out = await retrieve_product_guide.ainvoke({"query": "V98Pro V3 有线模式开关拨到哪"})
+
+        assert "03 连接模式 > USB有线模式" in out
+        assert "02 设置" in out
+        assert "![键盘俯视图：左侧标注连接模式切换开关（WiFi图标、USB图标、BT图标）](http://cdn/kb-assets/doc/s01-f0.png)" in out
+
+        # 若已命中带图父块则不重复回补
+        dup = await retriever.find_related_image_parents(
+            "V98Pro V3 有线模式开关拨到哪",
+            [RetrievedParentResult(parent=p_setup, score=0.95)],
+        )
+        assert dup == []
+
+        # 非外观/物理位置问题不强行回补插图
+        non_visual = await retriever.find_related_image_parents(
+            "V98Pro V3 驱动网址是多少",
+            [RetrievedParentResult(parent=p_wired, score=0.9)],
+        )
+        assert non_visual == []
+    finally:
+        await engine.dispose()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field, replace
+import re
 from typing import Any
 
 from app.core.config import settings
@@ -14,6 +15,79 @@ from app.rag.reranker import DashScopeReranker
 from app.rag.vector_store import HybridMilvusVectorStore, RetrievedSubChunk
 
 logger = get_logger(__name__)
+
+_VISUAL_GUIDE_QUERY_RE = re.compile(
+    r"(开关|拨动|拨到|档位|在哪|哪边|哪侧|位置|接口|插口|USB-?C|Type-?C|"
+    r"指示灯|外观|俯视图|侧视图|示意图|布局|按键|组合键|接收器仓)",
+    re.IGNORECASE,
+)
+_ALNUM_TOKEN_RE = re.compile(r"[a-zA-Z]+(?:[-+./]?[a-zA-Z0-9]+)*|[0-9]+(?:\.[0-9]+)?[a-zA-Z]+")
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_QUERY_STOP_TERMS = frozenset(
+    {
+        "怎么",
+        "如何",
+        "什么",
+        "哪里",
+        "在哪",
+        "哪边",
+        "哪侧",
+        "哪个",
+        "哪些",
+        "请问",
+        "键盘",
+        "产品",
+        "外设",
+        "模式",
+        "使用",
+        "操作",
+        "方法",
+        "说明",
+        "功能",
+        "一下",
+        "这个",
+        "这款",
+        "可以",
+        "需要",
+        "问题",
+        "意思",
+        "图示",
+        "图片",
+        "位置",
+    }
+)
+
+
+def _extract_visual_feature_terms(text: str) -> set[str]:
+    """提取用于匹配说明书插图 caption 的通用关键词（英数技术词 + 非停用双字中文词）。"""
+    terms: set[str] = set()
+    if not text:
+        return terms
+    for token in _ALNUM_TOKEN_RE.findall(text):
+        low = token.lower()
+        if len(low) >= 2 and not re.fullmatch(r"v\d+", low):
+            terms.add(low)
+    for run in _CJK_RUN_RE.findall(text):
+        for i in range(len(run) - 1):
+            bigram = run[i : i + 2]
+            if bigram not in _QUERY_STOP_TERMS:
+                terms.add(bigram)
+    return terms
+
+
+def _parent_image_captions_text(parent: ParentChunk) -> str:
+    meta = getattr(parent, "metadata_json", None)
+    if not isinstance(meta, dict):
+        return ""
+    raw_images = meta.get("images")
+    if not isinstance(raw_images, list):
+        return ""
+    captions = [
+        str(img.get("caption") or "").strip()
+        for img in raw_images
+        if isinstance(img, dict) and str(img.get("url") or "").strip()
+    ]
+    return " ".join(c for c in captions if c)
 
 
 @dataclass(slots=True)
@@ -166,3 +240,77 @@ class ParentChunkRetriever:
                 )
             )
         return results
+
+    async def find_related_image_parents(
+        self,
+        query: str,
+        existing_results: list[RetrievedParentResult],
+        *,
+        max_extra: int = 1,
+    ) -> list[RetrievedParentResult]:
+        """当物理位置/开关/接口/按键类问题命中的父块缺少关联插图时，从同文档回补最匹配的带图父块。"""
+        if not query or not existing_results or max_extra <= 0:
+            return []
+        if not _VISUAL_GUIDE_QUERY_RE.search(query):
+            return []
+
+        query_terms = _extract_visual_feature_terms(query)
+        if not query_terms:
+            return []
+
+        # 若已检索到的父块中已包含与当前查询匹配的插图，则无需额外回补
+        for item in existing_results:
+            cap_text = _parent_image_captions_text(item.parent)
+            if not cap_text:
+                continue
+            cap_low = cap_text.lower()
+            if any(term in cap_low for term in query_terms):
+                return []
+
+        seen_parent_ids = {str(item.parent.id) for item in existing_results if getattr(item.parent, "id", None)}
+        doc_ids = []
+        for item in existing_results:
+            did = getattr(item.parent, "doc_id", None)
+            if did is not None and did not in doc_ids:
+                doc_ids.append(did)
+            if len(doc_ids) >= 2:
+                break
+        if not doc_ids:
+            return []
+
+        candidates: list[ParentChunk] = []
+        async with self._session_factory() as session:
+            repo = ParentChunkRepository(session)
+            for did in doc_ids:
+                parents, _ = await repo.list_by_doc(did, limit=50)
+                candidates.extend(parents)
+
+        scored: list[tuple[int, int, ParentChunk]] = []
+        for cand in candidates:
+            if str(cand.id) in seen_parent_ids:
+                continue
+            cap_text = _parent_image_captions_text(cand)
+            if not cap_text:
+                continue
+            cap_low = cap_text.lower()
+            caption_hits = sum(1 for term in query_terms if term in cap_low)
+            if caption_hits <= 0:
+                continue
+            body_low = f"{' '.join(cand.section_path or [])} {cand.content or ''}".lower()
+            body_hits = sum(1 for term in query_terms if term in body_low)
+            scored.append((caption_hits, body_hits, cand))
+
+        if not scored:
+            return []
+
+        scored.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
+        base_score = min((item.score for item in existing_results), default=0.5)
+        return [
+            RetrievedParentResult(
+                parent=cand,
+                score=round(base_score * 0.9, 4),
+                matched_children=[],
+                query_plan=None,
+            )
+            for _, _, cand in scored[:max_extra]
+        ]

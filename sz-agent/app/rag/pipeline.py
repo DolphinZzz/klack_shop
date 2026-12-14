@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict
+import inspect
 import json
 from pathlib import Path
 import re
@@ -485,6 +486,7 @@ class RAGPipeline:
         cache_dir = self.manual_cache_dir(doc.id)
 
         all_sections: list[ManualSection] = []
+        previous_section_title = ""
         for panel in panels:
             cache_file = cache_dir / f"p{panel.page}-{panel.panel}.json"
             if use_cache and cache_file.exists():
@@ -492,7 +494,20 @@ class RAGPipeline:
                 panel_sections = self._deserialize_cached_sections(json.loads(raw_json))
             else:
                 reader = self._get_manual_reader()
-                panel_sections = await reader.read_panel(panel, doc_title=doc.title)
+                read_kwargs: dict[str, Any] = {"doc_title": doc.title}
+                try:
+                    sig = inspect.signature(reader.read_panel)
+                    if (
+                        "previous_section_title" in sig.parameters
+                        or any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD
+                            for p in sig.parameters.values()
+                        )
+                    ):
+                        read_kwargs["previous_section_title"] = previous_section_title or None
+                except (TypeError, ValueError):
+                    pass
+                panel_sections = await reader.read_panel(panel, **read_kwargs)
                 serialized = json.dumps(
                     [asdict(sec) for sec in panel_sections],
                     ensure_ascii=False,
@@ -504,6 +519,9 @@ class RAGPipeline:
                     target.write_text(content, encoding="utf-8")
 
                 await asyncio.to_thread(_write_cache)
+            for sec in panel_sections:
+                if sec.title and sec.title.strip():
+                    previous_section_title = sec.title.strip()
             all_sections.extend(panel_sections)
 
         merged_sections = merge_continuations(all_sections)

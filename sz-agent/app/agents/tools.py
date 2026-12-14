@@ -97,12 +97,12 @@ async def retrieve_policy_clause(
 
 
 @tool
-async def retrieve_product_guide(query: str, k: int = 3) -> str:
-    """检索键盘/外设产品说明书，解答连接模式、组合键、灯效、电量、按键/指示灯及驱动等使用问题。
+async def retrieve_product_guide(query: str, k: int = 4) -> str:
+    """检索键盘/外设产品说明书，解答系统兼容性、连接模式、模式开关、组合键、灯效、电量、按键/指示灯及驱动等使用问题。
 
     Args:
-        query: 用户询问的产品使用、设置、组合键或指示灯问题。
-        k: 返回说明书父块数量，默认 3（上限 6）。
+        query: 用户询问的产品使用、系统兼容、设置、组合键、开关或指示灯问题。
+        k: 返回说明书父块数量，默认 4（上限 6）。
     """
     retriever = get_retriever()
     results = await retriever.retrieve(
@@ -115,6 +115,12 @@ async def retrieve_product_guide(query: str, k: int = 3) -> str:
             "未在产品说明书中检索到相关内容。"
             "请勿编造按键组合、参数或操作步骤，请如实告知用户并建议转人工客服确认。"
         )
+
+    find_related = getattr(retriever, "find_related_image_parents", None)
+    if callable(find_related):
+        extra = await find_related(query, results, max_extra=1)
+        if extra:
+            results = [*results, *extra]
 
     blocks: list[str] = []
     for idx, item in enumerate(results, start=1):
