@@ -60,3 +60,44 @@ async def test_kb_document_panels_per_page_default_and_create(tmp_path):
                 assert resp2.panels_per_page == 1
     finally:
         await engine.dispose()
+
+
+def test_render_panels_splits_equal_strips_with_reference_text(tmp_path):
+    from app.rag.manual_pages import render_panels
+    from tests.manual_fixtures import make_folded_pdf
+
+    pdf = make_folded_pdf(tmp_path / "m.pdf", panels=4)
+    panels = render_panels(pdf, 4, dpi=72)
+    assert [(p.page, p.panel) for p in panels] == [(1, 1), (1, 2), (1, 3), (1, 4)]
+    for i, p in enumerate(panels, start=1):
+        assert f"PANEL-1-{i}" in p.reference_text
+        assert all(f"PANEL-1-{j}" not in p.reference_text for j in range(1, 5) if j != i)
+        assert abs((p.rect[2] - p.rect[0]) - 842 / 4) < 0.5
+        assert p.jpeg[:2] == b"\xff\xd8"
+
+
+def test_render_panels_single_panel_and_invalid_count(tmp_path):
+    from app.rag.manual_pages import render_panels
+    from tests.manual_fixtures import make_folded_pdf
+
+    pdf = make_folded_pdf(tmp_path / "m.pdf", panels=4)
+    assert len(render_panels(pdf, 1, dpi=72)) == 1
+    with pytest.raises(ValueError):
+        render_panels(pdf, 0, dpi=72)
+    with pytest.raises(ValueError):
+        render_panels(pdf, 7, dpi=72)
+
+
+def test_crop_figure_returns_png_and_rejects_degenerate_bbox(tmp_path):
+    from app.rag.manual_pages import crop_figure, render_panels
+    from tests.manual_fixtures import make_folded_pdf
+
+    pdf = make_folded_pdf(tmp_path / "m.pdf", panels=4)
+    panel = render_panels(pdf, 4, dpi=72)[1]
+    cropped = crop_figure(pdf, panel, (0, 0, 500, 500), dpi=72)
+    assert cropped is not None and cropped[:4] == b"\x89PNG"
+    assert crop_figure(pdf, panel, (0, 0, 5, 5), dpi=72) is None  # 面积 < 栏面积 1%
+    assert crop_figure(pdf, panel, (600, 600, 400, 400), dpi=72) is None  # 坐标颠倒
+    # 越界坐标钳制后仍有效时可正常裁剪
+    clamped = crop_figure(pdf, panel, (-50, -20, 1200, 800), dpi=72)
+    assert clamped is not None and clamped[:4] == b"\x89PNG"
