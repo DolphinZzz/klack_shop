@@ -8,20 +8,50 @@ from app.common.models import Base
 from app.rag.repository import KbDocumentRepository
 
 
-def test_rag_settings_vl_and_asset_defaults():
+def test_rag_settings_vl_and_asset_defaults(monkeypatch):
     from app.core.config import RAGSettings
+
+    for env_key in (
+        "OSS_PROVIDER",
+        "OSS_ENDPOINT",
+        "OSS_ACCESS_KEY",
+        "OSS_SECRET_KEY",
+        "OSS_BUCKET_NAME",
+        "OSS_DOMAIN",
+        "OSS_SCHEME",
+        "KB_ASSET_ACCESS_KEY",
+        "KB_ASSET_SECRET_KEY",
+        "KB_ASSET_BUCKET",
+        "KB_ASSET_PUBLIC_BASE_URL",
+        "KB_ASSET_KEY_PREFIX",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
 
     s = RAGSettings(_env_file=None)
     assert s.vl_model == "qwen3-vl-plus"
     assert s.vl_timeout_seconds == 120
     assert s.vl_high_resolution is True
     assert s.manual_render_dpi == 300
-    assert s.kb_asset_endpoint == ""
+    assert s.oss_provider == ""
+    assert s.oss_endpoint == ""
+    assert s.oss_access_key == ""
+    assert s.oss_secret_key == ""
+    assert s.oss_bucket_name == ""
+    assert s.oss_domain == ""
+    assert s.oss_scheme == ""
     assert s.kb_asset_access_key == ""
     assert s.kb_asset_secret_key == ""
-    assert s.kb_asset_bucket == "klackcraft"
-    assert s.kb_asset_secure is False
+    assert s.kb_asset_bucket == ""
     assert s.kb_asset_public_base_url == ""
+    assert s.kb_asset_key_prefix == "kb-assets"
+    assert not hasattr(s, "kb_asset_endpoint")
+    assert not hasattr(s, "kb_asset_secure")
+
+    # 残留旧环境变量应被安全忽略，不触发校验异常
+    monkeypatch.setenv("KB_ASSET_ENDPOINT", "127.0.0.1:9000")
+    monkeypatch.setenv("KB_ASSET_SECURE", "false")
+    s_with_legacy = RAGSettings(_env_file=None)
+    assert s_with_legacy.kb_asset_key_prefix == "kb-assets"
 
 
 @pytest.mark.asyncio
@@ -230,37 +260,356 @@ async def test_reader_retry_then_fallback():
     assert empty == []
 
 
-def test_minio_asset_store_put_and_delete_prefix():
+def test_qiniu_asset_store_configured_and_url_normalization():
+    from app.rag.asset_store import QiniuAssetStore, normalize_public_base_url
+
+    assert normalize_public_base_url("https://cdn.example.com/") == "https://cdn.example.com"
+    assert (
+        normalize_public_base_url("http://test-domain.example.com/", default_scheme="https")
+        == "http://test-domain.example.com"
+    )
+    assert (
+        normalize_public_base_url("https://cdn.example.com/assets/", default_scheme="http")
+        == "https://cdn.example.com/assets"
+    )
+    assert normalize_public_base_url("cdn.example.com/") == "https://cdn.example.com"
+    assert (
+        normalize_public_base_url("cdn.example.com/", default_scheme="http")
+        == "http://cdn.example.com"
+    )
+    assert normalize_public_base_url("   ") == ""
+    assert normalize_public_base_url("http://") == ""
+
+    complete = QiniuAssetStore(
+        access_key="ak-demo",
+        secret_key="sk-secret-value",
+        bucket="klackshop",
+        public_base_url="cdn.example.com/",
+    )
+    assert complete.is_configured is True
+    assert complete.public_base_url == "https://cdn.example.com"
+    assert "sk-secret-value" not in repr(complete)
+    assert "ak-demo" not in repr(complete)
+
+    for missing_kwargs in (
+        {"access_key": "", "secret_key": "sk", "bucket": "b", "public_base_url": "cdn.example.com"},
+        {"access_key": "ak", "secret_key": "", "bucket": "b", "public_base_url": "cdn.example.com"},
+        {"access_key": "ak", "secret_key": "sk", "bucket": "", "public_base_url": "cdn.example.com"},
+        {"access_key": "ak", "secret_key": "sk", "bucket": "b", "public_base_url": ""},
+        {"access_key": "ak", "secret_key": "sk", "bucket": "b", "public_base_url": "https://"},
+    ):
+        assert QiniuAssetStore(**missing_kwargs).is_configured is False
+
+
+@pytest.mark.asyncio
+async def test_qiniu_asset_store_put_bytes_overwrite_and_error_redaction():
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
-    from app.rag.asset_store import MinioAssetStore
+    from app.rag.asset_store import QiniuAssetStore
 
-    fake = MagicMock()
-    fake.list_objects.return_value = [SimpleNamespace(object_name="kb-assets/d/s00-f0.png")]
-    store = MinioAssetStore(
-        endpoint="127.0.0.1:9000",
-        access_key="a",
-        secret_key="b",
-        bucket="klackcraft",
-        public_base_url="http://127.0.0.1:9000/klackcraft/",
-        client=fake,
+    fake_auth = MagicMock()
+    fake_auth.upload_token.return_value = "fake-upload-token"
+    fake_put_data = MagicMock(
+        return_value=({"key": "kb-assets/d/s00-f0.png", "hash": "Fh123"}, SimpleNamespace(status_code=200))
     )
-    url = store.put("kb-assets/d/s00-f0.png", b"png", "image/png")
-    assert url == "http://127.0.0.1:9000/klackcraft/kb-assets/d/s00-f0.png"
-    args, kwargs = fake.put_object.call_args
-    assert args[:2] == ("klackcraft", "kb-assets/d/s00-f0.png")
-    assert kwargs["length"] == 3 and kwargs["content_type"] == "image/png"
-    store.delete_prefix("kb-assets/d/")
-    fake.list_objects.assert_called_with("klackcraft", prefix="kb-assets/d/", recursive=True)
-    fake.remove_object.assert_called_with("klackcraft", "kb-assets/d/s00-f0.png")
+    store = QiniuAssetStore(
+        access_key="ak-demo",
+        secret_key="sk-top-secret-999",
+        bucket="klackshop",
+        public_base_url="http://cdn.example.com/",
+        auth=fake_auth,
+        put_data_fn=fake_put_data,
+    )
+
+    url = await store.put_bytes("/kb-assets/d/s00-f0.png", b"\x89PNGdata", "image/png")
+    assert url == "http://cdn.example.com/kb-assets/d/s00-f0.png"
+    fake_auth.upload_token.assert_called_once_with(
+        "klackshop",
+        key="kb-assets/d/s00-f0.png",
+        expires=3600,
+    )
+    fake_put_data.assert_called_once_with(
+        "fake-upload-token",
+        "kb-assets/d/s00-f0.png",
+        b"\x89PNGdata",
+        mime_type="image/png",
+    )
+
+    # 非 200 状态码抛异常，且不泄露 secret_key / access_key
+    failing_put_data = MagicMock(
+        return_value=(
+            None,
+            SimpleNamespace(
+                status_code=401,
+                error="bad token for sk-top-secret-999 and ak-demo",
+                req_id="req-001",
+            ),
+        )
+    )
+    failing_store = QiniuAssetStore(
+        access_key="ak-demo",
+        secret_key="sk-top-secret-999",
+        bucket="klackshop",
+        public_base_url="https://cdn.example.com",
+        auth=fake_auth,
+        put_data_fn=failing_put_data,
+    )
+    with pytest.raises(RuntimeError) as exc_info:
+        await failing_store.put_bytes("kb-assets/d/s00-f0.png", b"png", "image/png")
+    msg = str(exc_info.value)
+    assert "401" in msg
+    assert "sk-top-secret-999" not in msg
+    assert "ak-demo" not in msg
+
+    with pytest.raises(ValueError):
+        await store.put_bytes("   ", b"png", "image/png")
+
+    unconfigured = QiniuAssetStore(access_key="", secret_key="", bucket="", public_base_url="")
+    with pytest.raises(RuntimeError):
+        await unconfigured.put_bytes("kb-assets/d/s00-f0.png", b"png", "image/png")
 
 
-def test_build_asset_store_none_when_unconfigured():
+@pytest.mark.asyncio
+async def test_qiniu_asset_store_delete_prefix_guards_pagination_batches_and_612():
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from app.rag.asset_store import QiniuAssetStore
+
+    # 1. 空前缀/根路径保护：必须拒绝，绝不调用 list 或 batch
+    guard_manager = MagicMock()
+    guard_store = QiniuAssetStore(
+        access_key="ak",
+        secret_key="sk",
+        bucket="klackshop",
+        public_base_url="https://cdn.example.com",
+        bucket_manager=guard_manager,
+    )
+    for bad_prefix in ("", "   ", "/", "///"):
+        with pytest.raises(ValueError):
+            await guard_store.delete_prefix(bad_prefix)
+    guard_manager.list.assert_not_called()
+    guard_manager.batch.assert_not_called()
+
+    # 未配置时安全返回 0，不调用 SDK
+    unconfigured = QiniuAssetStore(
+        access_key="",
+        secret_key="",
+        bucket="klackshop",
+        public_base_url="",
+        bucket_manager=guard_manager,
+    )
+    assert await unconfigured.delete_prefix("kb-assets/doc-1/") == 0
+    guard_manager.list.assert_not_called()
+
+    # 2. 空结果处理：不调用 batch
+    empty_manager = MagicMock()
+    empty_manager.list.return_value = ({"items": []}, True, SimpleNamespace(status_code=200))
+    empty_store = QiniuAssetStore(
+        access_key="ak",
+        secret_key="sk",
+        bucket="klackshop",
+        public_base_url="https://cdn.example.com",
+        bucket_manager=empty_manager,
+    )
+    assert await empty_store.delete_prefix("kb-assets/empty/") == 0
+    empty_manager.batch.assert_not_called()
+
+    # 3. 多页 marker 分页（>1000 个对象）+ 分批 build_batch_delete + 612 幂等容错
+    page1_keys = [f"kb-assets/doc-big/s{i:04d}.png" for i in range(1000)]
+    page2_keys = [f"kb-assets/doc-big/s{i:04d}.png" for i in range(1000, 1205)]
+    paged_manager = MagicMock()
+    paged_manager.list.side_effect = [
+        (
+            {"items": [{"key": k} for k in page1_keys], "marker": "cursor-page-2"},
+            False,
+            SimpleNamespace(status_code=200),
+        ),
+        (
+            {"items": [{"key": k} for k in page2_keys]},
+            True,
+            SimpleNamespace(status_code=200),
+        ),
+    ]
+    batch_results = [
+        ([{"code": 200} for _ in range(1000)], SimpleNamespace(status_code=200)),
+        (
+            [{"code": 200} for _ in range(200)]
+            + [{"code": 612, "data": {"error": "no such file or directory"}} for _ in range(5)],
+            SimpleNamespace(status_code=298),
+        ),
+    ]
+    paged_manager.batch.side_effect = batch_results
+
+    paged_store = QiniuAssetStore(
+        access_key="ak",
+        secret_key="sk",
+        bucket="klackshop",
+        public_base_url="https://cdn.example.com",
+        bucket_manager=paged_manager,
+    )
+    deleted = await paged_store.delete_prefix("/kb-assets/doc-big/")
+    assert deleted == 1200  # 1000 + 200 实际删除，5 条 612 按幂等忽略不报错
+    assert paged_manager.list.call_count == 2
+    assert paged_manager.list.call_args_list[0].kwargs == {
+        "prefix": "kb-assets/doc-big/",
+        "marker": None,
+        "limit": 1000,
+    }
+    assert paged_manager.list.call_args_list[1].kwargs == {
+        "prefix": "kb-assets/doc-big/",
+        "marker": "cursor-page-2",
+        "limit": 1000,
+    }
+    assert paged_manager.batch.call_count == 2
+    assert len(paged_manager.batch.call_args_list[0].args[0]) == 1000
+    assert len(paged_manager.batch.call_args_list[1].args[0]) == 205
+    assert all(op.startswith("delete/") for op in paged_manager.batch.call_args_list[0].args[0])
+
+    # 4. 非 200/612 单项错误应抛出异常且不泄露密钥
+    err_manager = MagicMock()
+    err_manager.list.return_value = (
+        {"items": [{"key": "kb-assets/doc-err/s00-f0.png"}]},
+        True,
+        SimpleNamespace(status_code=200),
+    )
+    err_manager.batch.return_value = (
+        [{"code": 599, "data": {"error": "internal fail sk-leak-test"}}],
+        SimpleNamespace(status_code=298),
+    )
+    err_store = QiniuAssetStore(
+        access_key="ak",
+        secret_key="sk-leak-test",
+        bucket="klackshop",
+        public_base_url="https://cdn.example.com",
+        bucket_manager=err_manager,
+    )
+    with pytest.raises(RuntimeError) as err_exc:
+        await err_store.delete_prefix("kb-assets/doc-err/")
+    assert "599" in str(err_exc.value)
+    assert "sk-leak-test" not in str(err_exc.value)
+
+
+def test_build_asset_store_oss_compat_and_kb_asset_precedence(monkeypatch):
     from app.core.config import RAGSettings
-    from app.rag.asset_store import build_asset_store
+    from app.rag.asset_store import QiniuAssetStore, build_asset_store
 
+    for env_key in (
+        "OSS_PROVIDER",
+        "OSS_ENDPOINT",
+        "OSS_ACCESS_KEY",
+        "OSS_SECRET_KEY",
+        "OSS_BUCKET_NAME",
+        "OSS_DOMAIN",
+        "OSS_SCHEME",
+        "KB_ASSET_ACCESS_KEY",
+        "KB_ASSET_SECRET_KEY",
+        "KB_ASSET_BUCKET",
+        "KB_ASSET_PUBLIC_BASE_URL",
+        "KB_ASSET_KEY_PREFIX",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+
+    # 1. 未配置 -> None
     assert build_asset_store(RAGSettings(_env_file=None)) is None
+
+    # 2. 仅配项目既有 OSS_*（含 http:// 测试域名）-> 原样保留 http://
+    cfg_oss_http = RAGSettings(
+        _env_file=None,
+        OSS_PROVIDER="QINIU",
+        OSS_ACCESS_KEY="oss-ak",
+        OSS_SECRET_KEY="oss-sk",
+        OSS_BUCKET_NAME="klackshop",
+        OSS_DOMAIN="http://test-oss.example.com/",
+        OSS_SCHEME="https",
+    )
+    store_oss_http = build_asset_store(cfg_oss_http)
+    assert isinstance(store_oss_http, QiniuAssetStore)
+    assert store_oss_http.is_configured is True
+    assert store_oss_http.bucket == "klackshop"
+    assert store_oss_http.public_base_url == "http://test-oss.example.com"
+
+    # 3. 裸域名结合 OSS_SCHEME（http / 默认 https）拼装
+    cfg_bare_http = RAGSettings(
+        _env_file=None,
+        OSS_ACCESS_KEY="oss-ak",
+        OSS_SECRET_KEY="oss-sk",
+        OSS_BUCKET_NAME="klackshop",
+        OSS_DOMAIN="bare.example.com/",
+        OSS_SCHEME="http",
+    )
+    store_bare_http = build_asset_store(cfg_bare_http)
+    assert store_bare_http is not None
+    assert store_bare_http.public_base_url == "http://bare.example.com"
+
+    cfg_bare_default_https = RAGSettings(
+        _env_file=None,
+        OSS_ACCESS_KEY="oss-ak",
+        OSS_SECRET_KEY="oss-sk",
+        OSS_BUCKET_NAME="klackshop",
+        OSS_DOMAIN="bare.example.com",
+    )
+    store_bare_https = build_asset_store(cfg_bare_default_https)
+    assert store_bare_https is not None
+    assert store_bare_https.public_base_url == "https://bare.example.com"
+
+    # 4. KB_ASSET_* 覆写 OSS_* 优先级
+    cfg_override = RAGSettings(
+        _env_file=None,
+        OSS_PROVIDER="qiniu",
+        OSS_ACCESS_KEY="oss-ak",
+        OSS_SECRET_KEY="oss-sk",
+        OSS_BUCKET_NAME="oss-bucket",
+        OSS_DOMAIN="http://oss.example.com",
+        KB_ASSET_BUCKET="kb-bucket",
+        KB_ASSET_PUBLIC_BASE_URL="https://kb.example.com/",
+        KB_ASSET_KEY_PREFIX="custom-prefix",
+    )
+    store_override = build_asset_store(cfg_override)
+    assert store_override is not None
+    assert store_override.bucket == "kb-bucket"
+    assert store_override.public_base_url == "https://kb.example.com"
+    assert store_override.key_prefix == "custom-prefix"
+
+    # 5. OSS_PROVIDER 非 QINIU 且无完整 KB_ASSET_* 覆写 -> 安全降级返回 None
+    cfg_other_provider = RAGSettings(
+        _env_file=None,
+        OSS_PROVIDER="ALIYUN",
+        OSS_ACCESS_KEY="ali-ak",
+        OSS_SECRET_KEY="ali-sk",
+        OSS_BUCKET_NAME="ali-bucket",
+        OSS_DOMAIN="https://ali.example.com",
+    )
+    assert build_asset_store(cfg_other_provider) is None
+
+    # 6. OSS_PROVIDER 非 QINIU 但显式提供完整 KB_ASSET_* 七牛云覆写 -> 使用 KB_ASSET_*
+    cfg_other_with_kb = RAGSettings(
+        _env_file=None,
+        OSS_PROVIDER="ALIYUN",
+        OSS_ACCESS_KEY="ali-ak",
+        OSS_SECRET_KEY="ali-sk",
+        OSS_BUCKET_NAME="ali-bucket",
+        OSS_DOMAIN="https://ali.example.com",
+        KB_ASSET_ACCESS_KEY="qn-ak",
+        KB_ASSET_SECRET_KEY="qn-sk",
+        KB_ASSET_BUCKET="qn-bucket",
+        KB_ASSET_PUBLIC_BASE_URL="http://qn.example.com/",
+    )
+    store_other_with_kb = build_asset_store(cfg_other_with_kb)
+    assert store_other_with_kb is not None
+    assert store_other_with_kb.bucket == "qn-bucket"
+    assert store_other_with_kb.public_base_url == "http://qn.example.com"
+
+    # 7. 缺少任一必填项 -> 安全降级返回 None
+    cfg_partial = RAGSettings(
+        _env_file=None,
+        OSS_ACCESS_KEY="oss-ak",
+        OSS_SECRET_KEY="oss-sk",
+        OSS_BUCKET_NAME="klackshop",
+        OSS_DOMAIN="",
+    )
+    assert build_asset_store(cfg_partial) is None
 
 
 def test_build_manual_chunks_parent_child_and_images():
@@ -369,15 +718,21 @@ class _FakeReader:
 
 
 class _FakeAssetStore:
-    def __init__(self) -> None:
+    def __init__(self, *, configured: bool = True) -> None:
+        self._configured = configured
         self.calls: list[tuple] = []
 
-    def put(self, key: str, data: bytes, content_type: str) -> str:
-        self.calls.append(("put", key, len(data), content_type))
+    @property
+    def is_configured(self) -> bool:
+        return self._configured
+
+    async def put_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> str:
+        self.calls.append(("put_bytes", key, len(data), content_type))
         return f"http://cdn/{key}"
 
-    def delete_prefix(self, prefix: str) -> None:
+    async def delete_prefix(self, prefix: str) -> int:
         self.calls.append(("delete_prefix", prefix))
+        return 1
 
 
 async def _setup_manual_pipeline_fixture(tmp_path, *, reader, asset_store):
@@ -467,7 +822,8 @@ async def test_manual_ingest_end_to_end(tmp_path):
         assert updated.status == "INDEXED" and len(parents) == 2 and len(children) >= 2
         assert "拨到【USB有线档（⊇图标）】档位\n\n续写" in parents[0].content
         assert store.calls[0] == ("delete_prefix", f"kb-assets/{doc.id}/")
-        assert store.calls[1][:2] == ("put", f"kb-assets/{doc.id}/s00-f0.png")
+        assert store.calls[1][:2] == ("put_bytes", f"kb-assets/{doc.id}/s00-f0.png")
+        assert store.calls[1][3] == "image/png"
         assert parents[0].metadata_json["images"] == [
             {"url": f"http://cdn/kb-assets/{doc.id}/s00-f0.png", "caption": "键盘俯视图"}
         ]
@@ -511,6 +867,119 @@ async def test_manual_ingest_without_asset_store(tmp_path):
         updated, parents, _children = await pipeline.ingest_document(doc.id)
         assert updated.status == "INDEXED"
         assert all(p.metadata_json["images"] == [] for p in parents)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_manual_ingest_with_unconfigured_qiniu_store_skips_upload(tmp_path):
+    from app.rag.asset_store import QiniuAssetStore
+    from app.rag.manual_vision import ManualFigure
+
+    reader = _FakeReader(
+        {
+            (1, 1): [],
+            (1, 2): [
+                _section(
+                    "03 连接模式",
+                    subsection="USB有线模式",
+                    body="拨到【USB有线档（⊇图标）】档位",
+                    figures=[ManualFigure((0, 0, 600, 600), "键盘俯视图", True, 1, 2)],
+                    page=1,
+                    panel=2,
+                )
+            ],
+            (1, 3): [],
+            (1, 4): [],
+        }
+    )
+    unconfigured_store = QiniuAssetStore(access_key="", secret_key="", bucket="", public_base_url="")
+    engine, _sf, doc, pipeline, _vs = await _setup_manual_pipeline_fixture(
+        tmp_path, reader=reader, asset_store=unconfigured_store
+    )
+    try:
+        updated, parents, _children = await pipeline.ingest_document(doc.id)
+        assert updated.status == "INDEXED"
+        assert all(p.metadata_json["images"] == [] for p in parents)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_manual_ingest_and_delete_with_qiniu_asset_store(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from app.rag.asset_store import QiniuAssetStore
+    from app.rag.manual_vision import ManualFigure
+
+    reader = _FakeReader(
+        {
+            (1, 1): [],
+            (1, 2): [
+                _section(
+                    "03 连接模式",
+                    subsection="USB有线模式",
+                    body="拨到【USB有线档（⊇图标）】档位",
+                    figures=[ManualFigure((0, 0, 600, 600), "键盘俯视图", True, 1, 2)],
+                    page=1,
+                    panel=2,
+                )
+            ],
+            (1, 3): [],
+            (1, 4): [],
+        }
+    )
+
+    uploaded_keys: list[str] = []
+    fake_auth = MagicMock()
+    fake_auth.upload_token.side_effect = lambda bucket, key=None, expires=3600: f"tok:{bucket}:{key}"
+
+    def _fake_put_data(token, key, data, mime_type=None):
+        uploaded_keys.append(key)
+        assert token == f"tok:klackshop:{key}"
+        assert mime_type == "image/png"
+        assert data[:4] == b"\x89PNG"
+        return ({"key": key, "hash": "Fh1"}, SimpleNamespace(status_code=200))
+
+    fake_manager = MagicMock()
+    fake_manager.list.side_effect = [
+        ({"items": []}, True, SimpleNamespace(status_code=200)),  # 首次入库清理：空
+        (
+            {"items": [{"key": "kb-assets/placeholder/s00-f0.png"}]},
+            True,
+            SimpleNamespace(status_code=200),
+        ),  # 删除文档时清理
+    ]
+    fake_manager.batch.return_value = ([{"code": 200}], SimpleNamespace(status_code=200))
+
+    qiniu_store = QiniuAssetStore(
+        access_key="ak",
+        secret_key="sk",
+        bucket="klackshop",
+        public_base_url="http://qiniu.example.com/",
+        auth=fake_auth,
+        bucket_manager=fake_manager,
+        put_data_fn=_fake_put_data,
+    )
+
+    engine, _sf, doc, pipeline, _vs = await _setup_manual_pipeline_fixture(
+        tmp_path, reader=reader, asset_store=qiniu_store
+    )
+    try:
+        updated, parents, _children = await pipeline.ingest_document(doc.id)
+        expected_key = f"kb-assets/{doc.id}/s00-f0.png"
+        assert updated.status == "INDEXED"
+        assert uploaded_keys == [expected_key]
+        assert parents[0].metadata_json["images"] == [
+            {"url": f"http://qiniu.example.com/{expected_key}", "caption": "键盘俯视图"}
+        ]
+        assert fake_manager.list.call_args_list[0].kwargs["prefix"] == f"kb-assets/{doc.id}/"
+
+        deleted = await pipeline.delete_document(doc.id)
+        assert deleted is True
+        assert fake_manager.list.call_args_list[1].kwargs["prefix"] == f"kb-assets/{doc.id}/"
+        assert fake_manager.batch.call_count == 1
     finally:
         await engine.dispose()
 

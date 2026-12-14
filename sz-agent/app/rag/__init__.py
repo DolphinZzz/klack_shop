@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 
-from app.rag.asset_store import build_asset_store
+from app.rag.asset_store import AssetStore, QiniuAssetStore, build_asset_store
 from app.rag.manual_vision import QwenVLManualReader
 from app.rag.pipeline import RAGPipeline
 from app.rag.retriever import ParentChunkRetriever
@@ -62,9 +62,12 @@ def close_rag() -> None:
 
 
 __all__ = [
+    "AssetStore",
     "HybridMilvusVectorStore",
     "ParentChunkRetriever",
+    "QiniuAssetStore",
     "RAGPipeline",
+    "build_asset_store",
     "close_rag",
     "get_rag_pipeline",
     "get_retriever",
