@@ -148,6 +148,16 @@ class RAGSettings(EnvSettings):
     enable_multi_hop: bool = Field(alias="RAG_ENABLE_MULTI_HOP", default=True)
     fetch_k: int = Field(alias="RAG_FETCH_K", default=12)
     default_top_k: int = Field(alias="RAG_DEFAULT_TOP_K", default=4)
+    vl_model: str = Field(alias="QWEN_VL_MODEL", default="qwen3-vl-plus")
+    vl_timeout_seconds: int = Field(alias="QWEN_VL_TIMEOUT_SECONDS", default=120)
+    vl_high_resolution: bool = Field(alias="QWEN_VL_HIGH_RES", default=True)
+    manual_render_dpi: int = Field(alias="MANUAL_RENDER_DPI", default=300)
+    kb_asset_endpoint: str = Field(alias="KB_ASSET_ENDPOINT", default="")
+    kb_asset_access_key: str = Field(alias="KB_ASSET_ACCESS_KEY", default="")
+    kb_asset_secret_key: str = Field(alias="KB_ASSET_SECRET_KEY", default="")
+    kb_asset_bucket: str = Field(alias="KB_ASSET_BUCKET", default="klackcraft")
+    kb_asset_secure: bool = Field(alias="KB_ASSET_SECURE", default=False)
+    kb_asset_public_base_url: str = Field(alias="KB_ASSET_PUBLIC_BASE_URL", default="")
 
 
 class Settings(BaseSettings):

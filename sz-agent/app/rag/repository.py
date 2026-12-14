@@ -54,6 +54,7 @@ class KbDocumentRepository:
         file_sha256: str | None = None,
         file_size: int | None = None,
         mineru_mode: str | None = None,
+        panels_per_page: int = 1,
         uploaded_by: int | None = None,
         status: str = "PENDING",
     ) -> KbDocument:
@@ -65,6 +66,7 @@ class KbDocumentRepository:
             file_sha256=file_sha256,
             file_size=file_size,
             mineru_mode=mineru_mode,
+            panels_per_page=panels_per_page,
             uploaded_by=uploaded_by,
             status=status,
         )

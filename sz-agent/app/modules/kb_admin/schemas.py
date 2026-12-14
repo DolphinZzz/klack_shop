@@ -107,6 +107,7 @@ class KbDocumentResponse(BaseModel):
     file_sha256: str | None = None
     file_size: int | None = None
     mineru_mode: str | None = None
+    panels_per_page: int = 1
     status: str
     chunk_count: int
     parent_chunk_count: int = 0
@@ -136,6 +137,7 @@ class KbDocumentResponse(BaseModel):
             file_sha256=model.file_sha256,
             file_size=model.file_size,
             mineru_mode=model.mineru_mode,
+            panels_per_page=int(model.panels_per_page or 1),
             status=model.status,
             chunk_count=int(model.chunk_count or 0),
             parent_chunk_count=parent_chunk_count,

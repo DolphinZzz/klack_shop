@@ -57,6 +57,11 @@ async def init_database() -> None:
                     "ALTER TABLE cs_tickets DROP CONSTRAINT IF EXISTS cs_tickets_session_id_fkey"
                 )
             )
+            await conn.execute(
+                text(
+                    "ALTER TABLE kb_documents ADD COLUMN IF NOT EXISTS panels_per_page INTEGER NOT NULL DEFAULT 1"
+                )
+            )
     logger.info("数据库连接池与业务表初始化成功")
 
 
