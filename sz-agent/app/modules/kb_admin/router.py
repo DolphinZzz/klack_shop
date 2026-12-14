@@ -188,6 +188,7 @@ async def upload_kb_document(
     category: str = Form(default="mall_policy"),
     title: str | None = Form(default=None),
     product_id: int | None = Form(default=None),
+    panels_per_page: int = Form(default=1, ge=1, le=6),
     admin_id: Annotated[int | None, Header(alias="X-Admin-Id")] = None,
     session: AsyncSession = Depends(get_session),
 ) -> KbDocumentResponse:
@@ -242,6 +243,7 @@ async def upload_kb_document(
             file_sha256=file_sha256,
             file_size=len(raw_bytes),
             mineru_mode=settings.rag.mineru_mode,
+            panels_per_page=panels_per_page,
             uploaded_by=admin_id,
             status="PENDING",
         )

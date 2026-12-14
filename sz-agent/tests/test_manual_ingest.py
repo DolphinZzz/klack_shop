@@ -554,3 +554,142 @@ async def test_manual_ingest_empty_sections_fails_loudly(tmp_path):
             assert saved is not None and saved.status == "FAILED"
     finally:
         await engine.dispose()
+
+
+def test_infer_document_metadata_detects_manual():
+    from pathlib import Path
+
+    from scripts.ingest_rag import infer_document_metadata
+
+    assert infer_document_metadata(Path("V98Pro V3-说明书-V1.1.pdf")) == (
+        "V98Pro V3-说明书-V1.1",
+        "product_guide",
+    )
+    assert infer_document_metadata(Path("05_vgn_manual.pdf"))[1] == "product_guide"
+
+
+@pytest.mark.asyncio
+async def test_upload_product_guide_with_panels_per_page(tmp_path):
+    from unittest.mock import AsyncMock, patch
+
+    import httpx
+
+    from app.core.config import settings
+    from app.infra.database import get_session
+    from app.main import app as fastapi_app
+    from tests.manual_fixtures import make_folded_pdf
+
+    db_file = tmp_path / "kb_upload.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    session_factory = async_sessionmaker(
+        engine, class_=AsyncSession, expire_on_commit=False, autoflush=False
+    )
+
+    async def override_get_session():
+        async with session_factory() as session:
+            yield session
+
+    pdf_bytes = make_folded_pdf(tmp_path / "upload_manual.pdf", panels=4).read_bytes()
+    pdf_bytes_2 = make_folded_pdf(tmp_path / "upload_default.pdf", panels=2).read_bytes()
+
+    fastapi_app.dependency_overrides[get_session] = override_get_session
+    fastapi_app.state.kb_storage_dir = str(tmp_path / "storage")
+    headers = {"X-Internal-Secret": settings.app.internal_secret, "X-Admin-Id": "1"}
+
+    try:
+        with patch("app.modules.kb_admin.router._run_kb_ingestion_task", new=AsyncMock()):
+            transport = httpx.ASGITransport(app=fastapi_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                unauth = await client.post(
+                    "/internal/cs/admin/kb/documents/upload",
+                    files={"file": ("m.pdf", pdf_bytes, "application/pdf")},
+                    data={"category": "product_guide", "panels_per_page": "4"},
+                )
+                assert unauth.status_code == 401
+
+                resp = await client.post(
+                    "/internal/cs/admin/kb/documents/upload",
+                    headers=headers,
+                    files={"file": ("m.pdf", pdf_bytes, "application/pdf")},
+                    data={"category": "product_guide", "panels_per_page": "4"},
+                )
+                assert resp.status_code == 200 and resp.json()["panels_per_page"] == 4
+
+                default_resp = await client.post(
+                    "/internal/cs/admin/kb/documents/upload",
+                    headers=headers,
+                    files={"file": ("d.pdf", pdf_bytes_2, "application/pdf")},
+                    data={"category": "product_guide"},
+                )
+                assert default_resp.status_code == 200 and default_resp.json()["panels_per_page"] == 1
+
+                bad_low = await client.post(
+                    "/internal/cs/admin/kb/documents/upload",
+                    headers=headers,
+                    files={"file": ("bad0.pdf", pdf_bytes, "application/pdf")},
+                    data={"category": "product_guide", "panels_per_page": "0"},
+                )
+                assert bad_low.status_code == 422
+
+                bad_high = await client.post(
+                    "/internal/cs/admin/kb/documents/upload",
+                    headers=headers,
+                    files={"file": ("bad7.pdf", pdf_bytes, "application/pdf")},
+                    data={"category": "product_guide", "panels_per_page": "7"},
+                )
+                assert bad_high.status_code == 422
+    finally:
+        fastapi_app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_run_ingest_persists_panels_per_page_on_create_and_update(tmp_path):
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from scripts.ingest_rag import run_ingest
+    from tests.manual_fixtures import make_folded_pdf
+
+    db_file = tmp_path / "ingest_cli.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    session_factory = async_sessionmaker(
+        engine, class_=AsyncSession, expire_on_commit=False, autoflush=False
+    )
+
+    docs_dir = tmp_path / "docs"
+    make_folded_pdf(docs_dir / "V98Pro V3-说明书-V1.1.pdf", panels=4)
+
+    fake_vs = MagicMock()
+    fake_pipeline = MagicMock()
+    fake_pipeline.ingest_document = AsyncMock(return_value=(None, [1], [1, 2]))
+
+    try:
+        with (
+            patch("scripts.ingest_rag.init_database", new=AsyncMock()),
+            patch("scripts.ingest_rag.close_database", new=AsyncMock()),
+            patch("scripts.ingest_rag.AsyncSessionFactory", session_factory),
+            patch("scripts.ingest_rag.HybridMilvusVectorStore", return_value=fake_vs),
+            patch("scripts.ingest_rag.RAGPipeline", return_value=fake_pipeline),
+        ):
+            rc1 = await run_ingest(docs_dir=docs_dir, panels_per_page=4, force=True)
+            assert rc1 == 0
+            async with session_factory() as session:
+                doc = await KbDocumentRepository(session).get_by_filename("V98Pro V3-说明书-V1.1.pdf")
+                assert doc is not None
+                assert doc.category == "product_guide"
+                assert doc.panels_per_page == 4
+
+            rc2 = await run_ingest(docs_dir=docs_dir, panels_per_page=2, force=True)
+            assert rc2 == 0
+            async with session_factory() as session:
+                doc2 = await KbDocumentRepository(session).get_by_filename("V98Pro V3-说明书-V1.1.pdf")
+                assert doc2 is not None
+                assert doc2.panels_per_page == 2
+    finally:
+        await engine.dispose()
