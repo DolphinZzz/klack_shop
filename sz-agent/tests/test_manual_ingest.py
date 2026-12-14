@@ -101,3 +101,130 @@ def test_crop_figure_returns_png_and_rejects_degenerate_bbox(tmp_path):
     # 越界坐标钳制后仍有效时可正常裁剪
     clamped = crop_figure(pdf, panel, (-50, -20, 1200, 800), dpi=72)
     assert clamped is not None and clamped[:4] == b"\x89PNG"
+
+
+def _fake_openai(contents: list[str]):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    responses = [
+        SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=c))])
+        for c in contents
+    ]
+    create = AsyncMock(side_effect=responses)
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+
+def _panel(*, page: int = 1, panel: int = 1, ref: str = "参考内容"):
+    from app.rag.manual_pages import PanelImage
+
+    return PanelImage(
+        page=page,
+        panel=panel,
+        rect=(0.0, 0.0, 210.5, 400.0),
+        jpeg=b"\xff\xd8\xff\xd9",
+        reference_text=ref,
+    )
+
+
+def _section(
+    title: str,
+    *,
+    subsection: str = "",
+    body: str = "",
+    questions: list[str] | None = None,
+    keys: list[str] | None = None,
+    figures: list | None = None,
+    continues: bool = False,
+    page: int = 1,
+    panel: int = 1,
+):
+    from app.rag.manual_vision import ManualSection
+
+    return ManualSection(
+        title=title,
+        subsection=subsection,
+        body=body,
+        questions=list(questions or []),
+        keys=list(keys or []),
+        figures=list(figures or []),
+        continues_previous=continues,
+        page=page,
+        panel=panel,
+    )
+
+
+def test_parse_vision_response_handles_fence_and_defaults():
+    from app.rag.manual_vision import parse_vision_response
+
+    raw = '```json\n{"sections":[{"title":"03 连接模式","subsection":"USB有线模式","body":"拨到【USB有线档（⊇图标）】档位"}]}\n```'
+    [s] = parse_vision_response(raw, page=1, panel=2)
+    assert (s.title, s.subsection, s.page, s.panel) == ("03 连接模式", "USB有线模式", 1, 2)
+    assert s.questions == [] and s.keys == [] and s.figures == [] and s.continues_previous is False
+
+
+def test_parse_vision_response_clamps_and_drops_bbox():
+    from app.rag.manual_vision import parse_vision_response
+
+    raw = (
+        '{"sections":[{"title":"02 设置","body":"x","figures":['
+        '{"bbox":[-10,20,1200,900],"caption":"俯视图","show_to_user":true},'
+        '{"bbox":[500,500,400,600],"caption":"坏框"}'
+        ']}] }'
+    )
+    [s] = parse_vision_response(raw, page=1, panel=2)
+    assert [f.bbox for f in s.figures] == [(0, 20, 1000, 900)]
+    assert s.figures[0].page == 1 and s.figures[0].panel == 2
+
+
+def test_parse_vision_response_rejects_invalid_json():
+    from app.rag.manual_vision import parse_vision_response
+
+    with pytest.raises(ValueError):
+        parse_vision_response("抱歉我无法识别", page=1, panel=1)
+
+
+def test_merge_continuations():
+    from app.rag.manual_vision import merge_continuations
+
+    a = _section("03 连接模式", body="A", keys=["FN+4"], page=1, panel=2)
+    b = _section("03 连接模式", body="B", keys=["FN+4", "FN+1"], continues=True, page=1, panel=3)
+    first = _section("04 充电", body="C", continues=True, page=1, panel=4)
+    assert [x.body for x in merge_continuations([first])] == ["C"]
+    [m] = merge_continuations([a, b])
+    assert m.body == "A\n\nB" and m.keys == ["FN+4", "FN+1"]
+
+
+@pytest.mark.asyncio
+async def test_reader_sends_image_and_reference_text():
+    from app.rag.manual_vision import QwenVLManualReader
+
+    client = _fake_openai(['{"sections":[]}'])
+    out = await QwenVLManualReader(client=client, model="qwen3-vl-plus").read_panel(
+        _panel(ref="参考文字"), doc_title="V98Pro V3"
+    )
+    assert out == []
+    kwargs = client.chat.completions.create.call_args.kwargs
+    assert kwargs["model"] == "qwen3-vl-plus" and kwargs["temperature"] == 0
+    assert kwargs["extra_body"] == {"vl_high_resolution_images": True}
+    user = kwargs["messages"][1]["content"]
+    assert "参考原文：\n参考文字" in user[0]["text"]
+    assert user[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+@pytest.mark.asyncio
+async def test_reader_retry_then_fallback():
+    from app.rag.manual_vision import QwenVLManualReader
+
+    ok = await QwenVLManualReader(
+        client=_fake_openai(["坏", '{"sections":[{"title":"05 电量","body":"b"}]}'])
+    ).read_panel(_panel(), doc_title="d")
+    assert [s.title for s in ok] == ["05 电量"]
+    fb = await QwenVLManualReader(client=_fake_openai(["坏", "还是坏"])).read_panel(
+        _panel(page=1, panel=2, ref="原文"), doc_title="d"
+    )
+    assert [(s.title, s.body) for s in fb] == [("第1页第2栏", "原文")]
+    empty = await QwenVLManualReader(client=_fake_openai(["坏", "坏"])).read_panel(
+        _panel(ref="  "), doc_title="d"
+    )
+    assert empty == []
