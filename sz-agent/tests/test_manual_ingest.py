@@ -261,3 +261,78 @@ def test_build_asset_store_none_when_unconfigured():
     from app.rag.asset_store import build_asset_store
 
     assert build_asset_store(RAGSettings(_env_file=None)) is None
+
+
+def test_build_manual_chunks_parent_child_and_images():
+    from uuid import uuid4
+
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+    from app.rag.manual_chunker import build_manual_chunks
+    from app.rag.manual_vision import ManualFigure, ManualSection
+    from app.rag.models import KbDocument
+
+    doc = KbDocument(id=uuid4(), title="VGN V98Pro V3 说明书", category="product_guide")
+    fig_show = ManualFigure(
+        bbox=(0, 0, 500, 500),
+        caption="键盘左侧模式开关位置",
+        show_to_user=True,
+        page=1,
+        panel=2,
+    )
+    fig_hide = ManualFigure(
+        bbox=(0, 0, 300, 300),
+        caption="FN 键图标",
+        show_to_user=False,
+        page=1,
+        panel=2,
+    )
+    sec = ManualSection(
+        title="03 连接模式",
+        subsection="USB有线模式",
+        body="将模式开关拨动到【USB有线档（⊇图标）】档位。",
+        questions=["有线怎么连", "插线没反应"],
+        keys=[],
+        figures=[fig_show, fig_hide],
+        continues_previous=False,
+        page=1,
+        panel=2,
+    )
+    url = "http://127.0.0.1:9000/klackcraft/kb-assets/x/s00-f0.png"
+    parents, child_orms, child_docs = build_manual_chunks(
+        [sec],
+        doc=doc,
+        product_id=None,
+        source="s.pdf",
+        filename="s.pdf",
+        figure_urls={(0, 0): url},
+        child_splitter=RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=50),
+    )
+    [p] = parents
+    assert p.section_path == ["VGN V98Pro V3 说明书", "03 连接模式", "USB有线模式"]
+    assert p.content.startswith("VGN V98Pro V3 说明书 > 03 连接模式 > USB有线模式\n")
+    assert "【图示】键盘左侧模式开关位置" in p.content and "【图示】FN 键图标" in p.content
+    assert p.metadata_json["images"] == [{"url": url, "caption": "键盘左侧模式开关位置"}]
+    assert p.metadata_json["questions"] == ["有线怎么连", "插线没反应"] and p.metadata_json["panel"] == 2
+    assert p.category == "product_guide" and p.page == 1
+    assert any(c.content.endswith("常见问法：有线怎么连；插线没反应") for c in child_orms)
+    assert all(c.content.startswith("VGN V98Pro V3 说明书 > 03 连接模式 > USB有线模式\n") for c in child_orms)
+    assert [d.metadata["chunk_index"] for d in child_docs] == list(range(len(child_docs)))
+    assert {d.metadata["total_chunks"] for d in child_docs} == {len(child_docs)}
+    assert all(d.metadata["parent_id"] == str(p.id) for d in child_docs)
+    expected_child_keys = {
+        "parent_id",
+        "doc_id",
+        "product_id",
+        "clause_name",
+        "category",
+        "section_path",
+        "source",
+        "filename",
+        "page",
+        "chunk_id",
+        "chunk_index",
+        "total_chunks",
+        "chunk_size",
+    }
+    assert all(set(d.metadata.keys()) == expected_child_keys for d in child_docs)
