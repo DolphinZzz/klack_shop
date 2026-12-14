@@ -11,13 +11,37 @@
   >
     <el-form label-width="96px">
       <el-form-item label="文档分类" required>
-        <el-select v-model="form.category" class="full-width" placeholder="请选择文档分类">
+        <el-select v-model="form.category" class="full-width" placeholder="请选择文档分类" :disabled="submitting">
           <el-option v-for="item in KB_DOCUMENT_CATEGORY_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
       </el-form-item>
 
+      <el-form-item v-if="form.category === 'product_guide'" label="每页栏数">
+        <div class="panels-input-wrap">
+          <el-input-number
+            v-model="form.panelsPerPage"
+            :min="MIN_PANELS_PER_PAGE"
+            :max="MAX_PANELS_PER_PAGE"
+            :step="1"
+            :precision="0"
+            :value-on-clear="DEFAULT_PANELS_PER_PAGE"
+            :disabled="submitting"
+            step-strictly
+            controls-position="right"
+          />
+          <div class="form-item-tip">折页说明书一页横排几栏就填几</div>
+        </div>
+      </el-form-item>
+
       <el-form-item label="文档标题">
-        <el-input v-model="form.title" maxlength="256" show-word-limit placeholder="留空则默认使用 PDF 文件名" clearable />
+        <el-input
+          v-model="form.title"
+          maxlength="256"
+          show-word-limit
+          placeholder="留空则默认使用 PDF 文件名"
+          clearable
+          :disabled="submitting"
+        />
       </el-form-item>
 
       <el-form-item label="PDF 文件" required>
@@ -29,6 +53,7 @@
           action="#"
           accept=".pdf,application/pdf"
           :auto-upload="false"
+          :disabled="submitting"
           :limit="1"
           :on-change="handleFileChange"
           :on-remove="handleFileRemove"
@@ -69,6 +94,9 @@ const emit = defineEmits<{
 }>();
 
 const MAX_PDF_BYTES = 50 * 1024 * 1024;
+const MIN_PANELS_PER_PAGE = 1;
+const MAX_PANELS_PER_PAGE = 6;
+const DEFAULT_PANELS_PER_PAGE = 1;
 
 const visible = ref(false);
 const submitting = ref(false);
@@ -81,9 +109,11 @@ let dialogSessionSeq = 0;
 const form = ref<{
   category: KbDocumentCategory;
   title: string;
+  panelsPerPage: number;
 }>({
   category: 'mall_policy',
-  title: ''
+  title: '',
+  panelsPerPage: DEFAULT_PANELS_PER_PAGE
 });
 
 const validatePdfFile = (rawFile: File): boolean => {
@@ -135,7 +165,8 @@ const resetForm = () => {
   dialogSessionSeq++;
   form.value = {
     category: 'mall_policy',
-    title: ''
+    title: '',
+    panelsPerPage: DEFAULT_PANELS_PER_PAGE
   };
   uploadRef.value?.clearFiles();
   selectedFile.value = null;
@@ -160,6 +191,16 @@ const handleSubmit = async () => {
     return;
   }
 
+  let panelsPerPage: number | undefined;
+  if (form.value.category === 'product_guide') {
+    const normalizedPanels = Number(form.value.panelsPerPage);
+    if (!Number.isInteger(normalizedPanels) || normalizedPanels < MIN_PANELS_PER_PAGE || normalizedPanels > MAX_PANELS_PER_PAGE) {
+      ElMessage.warning(`每页栏数需为 ${MIN_PANELS_PER_PAGE}–${MAX_PANELS_PER_PAGE} 的整数`);
+      return;
+    }
+    panelsPerPage = normalizedPanels;
+  }
+
   const sessionSeq = dialogSessionSeq;
   errorDetail.value = '';
   submitting.value = true;
@@ -167,7 +208,8 @@ const handleSubmit = async () => {
     await uploadKbDocumentApi({
       file: selectedFile.value,
       category: form.value.category,
-      title: form.value.title
+      title: form.value.title,
+      panelsPerPage
     });
     if (sessionSeq !== dialogSessionSeq) return;
     ElMessage.success('上传成功，已进入后台解析入库队列');
@@ -191,6 +233,20 @@ defineExpose({
 <style scoped lang="scss">
 .full-width {
   width: 100%;
+}
+
+.panels-input-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+}
+
+.form-item-tip {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
 }
 
 .pdf-upload {

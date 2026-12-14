@@ -92,6 +92,7 @@ export interface KbDocumentRow {
   file_sha256?: string | null;
   file_size?: number | null;
   mineru_mode?: string | null;
+  panels_per_page?: number;
   status: KbDocumentStatus | string;
   chunk_count: number;
   parent_chunk_count?: number;
@@ -102,6 +103,11 @@ export interface KbDocumentRow {
   updated_at: string;
 }
 
+export interface KbChunkImage {
+  url: string;
+  caption: string;
+}
+
 export interface KbChunkMetadata {
   source: string;
   filename: string;
@@ -110,6 +116,10 @@ export interface KbChunkMetadata {
   chunk_index: number;
   total_chunks: number;
   chunk_size: number;
+  images?: KbChunkImage[];
+  questions?: string[];
+  keys?: string[];
+  panel?: number;
 }
 
 export interface KbChildChunkRow {
@@ -182,6 +192,7 @@ export interface KbUploadDTO {
   file: File;
   category: KbDocumentCategory;
   title?: string;
+  panelsPerPage?: number;
 }
 
 export interface KbReindexDTO {
