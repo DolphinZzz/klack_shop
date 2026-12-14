@@ -228,3 +228,36 @@ async def test_reader_retry_then_fallback():
         _panel(ref="  "), doc_title="d"
     )
     assert empty == []
+
+
+def test_minio_asset_store_put_and_delete_prefix():
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from app.rag.asset_store import MinioAssetStore
+
+    fake = MagicMock()
+    fake.list_objects.return_value = [SimpleNamespace(object_name="kb-assets/d/s00-f0.png")]
+    store = MinioAssetStore(
+        endpoint="127.0.0.1:9000",
+        access_key="a",
+        secret_key="b",
+        bucket="klackcraft",
+        public_base_url="http://127.0.0.1:9000/klackcraft/",
+        client=fake,
+    )
+    url = store.put("kb-assets/d/s00-f0.png", b"png", "image/png")
+    assert url == "http://127.0.0.1:9000/klackcraft/kb-assets/d/s00-f0.png"
+    args, kwargs = fake.put_object.call_args
+    assert args[:2] == ("klackcraft", "kb-assets/d/s00-f0.png")
+    assert kwargs["length"] == 3 and kwargs["content_type"] == "image/png"
+    store.delete_prefix("kb-assets/d/")
+    fake.list_objects.assert_called_with("klackcraft", prefix="kb-assets/d/", recursive=True)
+    fake.remove_object.assert_called_with("klackcraft", "kb-assets/d/s00-f0.png")
+
+
+def test_build_asset_store_none_when_unconfigured():
+    from app.core.config import RAGSettings
+    from app.rag.asset_store import build_asset_store
+
+    assert build_asset_store(RAGSettings(_env_file=None)) is None
