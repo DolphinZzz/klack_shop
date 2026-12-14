@@ -385,6 +385,11 @@ class RAGPipeline:
 
         return parent_chunks, child_orms, child_docs
 
+    def _asset_key_prefix(self) -> str:
+        """返回知识库插图对象键根前缀，默认 kb-assets。"""
+        raw = getattr(self._asset_store, "key_prefix", None) or settings.rag.kb_asset_key_prefix
+        return (str(raw or "").strip().strip("/")) or "kb-assets"
+
     def manual_cache_dir(self, doc_id: UUID | str) -> Path:
         """返回指定说明书文档的逐栏视觉解析 JSON 缓存目录。"""
         return self._storage_dir / "manual" / str(doc_id)
@@ -527,9 +532,10 @@ class RAGPipeline:
         merged_sections = merge_continuations(all_sections)
 
         figure_urls: dict[tuple[int, int], str] = {}
-        if self._asset_store is not None:
-            asset_prefix = f"kb-assets/{doc.id}/"
-            await asyncio.to_thread(self._asset_store.delete_prefix, asset_prefix)
+        if self._asset_store is not None and self._asset_store.is_configured:
+            key_prefix = self._asset_key_prefix()
+            asset_prefix = f"{key_prefix}/{doc.id}/"
+            await self._asset_store.delete_prefix(asset_prefix)
             for si, sec in enumerate(merged_sections):
                 for fi, fig in enumerate(sec.figures):
                     if not fig.show_to_user:
@@ -553,9 +559,8 @@ class RAGPipeline:
                             fig.bbox,
                         )
                         continue
-                    key = f"kb-assets/{doc.id}/s{si:02d}-f{fi}.png"
-                    url = await asyncio.to_thread(
-                        self._asset_store.put,
+                    key = f"{key_prefix}/{doc.id}/s{si:02d}-f{fi}.png"
+                    url = await self._asset_store.put_bytes(
                         key,
                         png_bytes,
                         "image/png",
@@ -706,8 +711,8 @@ class RAGPipeline:
         did = doc_id if isinstance(doc_id, UUID) else UUID(str(doc_id))
         await self._vector_store.adelete_by_doc(did)
 
-        if self._asset_store is not None:
-            await asyncio.to_thread(self._asset_store.delete_prefix, f"kb-assets/{did}/")
+        if self._asset_store is not None and self._asset_store.is_configured:
+            await self._asset_store.delete_prefix(f"{self._asset_key_prefix()}/{did}/")
 
         for cache_path in (
             self._parser.raw_cache_path(did),
