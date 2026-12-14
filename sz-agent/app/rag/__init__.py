@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import threading
 
+from app.rag.asset_store import build_asset_store
+from app.rag.manual_vision import QwenVLManualReader
 from app.rag.pipeline import RAGPipeline
 from app.rag.retriever import ParentChunkRetriever
 from app.rag.vector_store import HybridMilvusVectorStore
@@ -28,7 +30,11 @@ def get_rag_pipeline() -> RAGPipeline:
     if _rag_pipeline is None:
         with _lock:
             if _rag_pipeline is None:
-                _rag_pipeline = RAGPipeline(get_vector_store())
+                _rag_pipeline = RAGPipeline(
+                    get_vector_store(),
+                    manual_reader=QwenVLManualReader(),
+                    asset_store=build_asset_store(),
+                )
     return _rag_pipeline
 
 

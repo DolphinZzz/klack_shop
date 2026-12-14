@@ -336,3 +336,221 @@ def test_build_manual_chunks_parent_child_and_images():
         "chunk_size",
     }
     assert all(set(d.metadata.keys()) == expected_child_keys for d in child_docs)
+
+
+class _ExplodingParser:
+    """只要调用 MinerU parse_pdf 就立刻失败，用于验证说明书流程不经过 MinerU。"""
+
+    def __init__(self, root) -> None:
+        self.root = root
+
+    def raw_cache_path(self, doc_id):
+        return self.root / "markdown" / f"{doc_id}.md"
+
+    def optimized_cache_path(self, doc_id):
+        return self.root / "markdown" / f"{doc_id}.optimized.md"
+
+    async def parse_pdf(self, pdf_path, *, doc_id=None) -> str:
+        raise AssertionError(f"product_guide 不应调用 MinerU parse_pdf: {pdf_path}, {doc_id}")
+
+    def close(self) -> None:
+        pass
+
+
+class _FakeReader:
+    def __init__(self, mapping: dict[tuple[int, int], list]) -> None:
+        self.mapping = mapping
+        self.calls = 0
+
+    async def read_panel(self, panel, *, doc_title: str):
+        _ = doc_title
+        self.calls += 1
+        return list(self.mapping.get((panel.page, panel.panel), []))
+
+
+class _FakeAssetStore:
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    def put(self, key: str, data: bytes, content_type: str) -> str:
+        self.calls.append(("put", key, len(data), content_type))
+        return f"http://cdn/{key}"
+
+    def delete_prefix(self, prefix: str) -> None:
+        self.calls.append(("delete_prefix", prefix))
+
+
+async def _setup_manual_pipeline_fixture(tmp_path, *, reader, asset_store):
+    from app.rag.pipeline import RAGPipeline
+    from tests.manual_fixtures import make_folded_pdf
+    from tests.test_rag import _InMemoryVectorStore
+
+    db_file = tmp_path / "manual_pipeline.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    session_factory = async_sessionmaker(
+        engine, class_=AsyncSession, expire_on_commit=False, autoflush=False
+    )
+
+    pdf = make_folded_pdf(tmp_path / "v98pro_manual.pdf", panels=4)
+    async with session_factory() as session:
+        async with session.begin():
+            doc = await KbDocumentRepository(session).create(
+                title="VGN V98Pro V3 说明书",
+                category="product_guide",
+                file_name=pdf.name,
+                file_path=str(pdf),
+                file_sha256="manual-sha-01",
+                file_size=pdf.stat().st_size,
+                panels_per_page=4,
+                status="PENDING",
+            )
+
+    vs = _InMemoryVectorStore()
+    pipeline = RAGPipeline(
+        vs,  # type: ignore[arg-type]
+        parser=_ExplodingParser(tmp_path),  # type: ignore[arg-type]
+        manual_reader=reader,  # type: ignore[arg-type]
+        asset_store=asset_store,
+        session_factory=session_factory,
+        storage_dir=tmp_path,
+    )
+    return engine, session_factory, doc, pipeline, vs
+
+
+@pytest.mark.asyncio
+async def test_manual_ingest_end_to_end(tmp_path):
+    from app.rag.manual_vision import ManualFigure
+
+    reader = _FakeReader(
+        {
+            (1, 1): [],
+            (1, 2): [
+                _section(
+                    "03 连接模式",
+                    subsection="USB有线模式",
+                    body="拨到【USB有线档（⊇图标）】档位",
+                    figures=[ManualFigure((0, 0, 600, 600), "键盘俯视图", True, 1, 2)],
+                    page=1,
+                    panel=2,
+                )
+            ],
+            (1, 3): [
+                _section(
+                    "03 连接模式",
+                    subsection="USB有线模式",
+                    body="续写",
+                    continues=True,
+                    page=1,
+                    panel=3,
+                )
+            ],
+            (1, 4): [
+                _section(
+                    "05 无线模式下电量查询",
+                    body="按住 FN + 右Ctrl",
+                    keys=["FN+右Ctrl"],
+                    page=1,
+                    panel=4,
+                )
+            ],
+        }
+    )
+    store = _FakeAssetStore()
+    engine, _sf, doc, pipeline, _vs = await _setup_manual_pipeline_fixture(
+        tmp_path, reader=reader, asset_store=store
+    )
+    try:
+        updated, parents, children = await pipeline.ingest_document(doc.id)
+        assert updated.status == "INDEXED" and len(parents) == 2 and len(children) >= 2
+        assert "拨到【USB有线档（⊇图标）】档位\n\n续写" in parents[0].content
+        assert store.calls[0] == ("delete_prefix", f"kb-assets/{doc.id}/")
+        assert store.calls[1][:2] == ("put", f"kb-assets/{doc.id}/s00-f0.png")
+        assert parents[0].metadata_json["images"] == [
+            {"url": f"http://cdn/kb-assets/{doc.id}/s00-f0.png", "caption": "键盘俯视图"}
+        ]
+        assert (tmp_path / "manual" / str(doc.id) / "p1-2.json").exists()
+        review = pipeline._parser.optimized_cache_path(doc.id).read_text(encoding="utf-8")
+        assert "## 03 连接模式" in review and "### USB有线模式" in review
+        assert f"![键盘俯视图](http://cdn/kb-assets/{doc.id}/s00-f0.png)" in review
+        assert reader.calls == 4
+
+        await pipeline.ingest_document(doc.id, use_cached_markdown=True)
+        assert reader.calls == 4  # 读缓存，没有再调用模型
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_manual_ingest_without_asset_store(tmp_path):
+    from app.rag.manual_vision import ManualFigure
+
+    reader = _FakeReader(
+        {
+            (1, 1): [],
+            (1, 2): [
+                _section(
+                    "03 连接模式",
+                    subsection="USB有线模式",
+                    body="拨到【USB有线档（⊇图标）】档位",
+                    figures=[ManualFigure((0, 0, 600, 600), "键盘俯视图", True, 1, 2)],
+                    page=1,
+                    panel=2,
+                )
+            ],
+            (1, 3): [],
+            (1, 4): [],
+        }
+    )
+    engine, _sf, doc, pipeline, _vs = await _setup_manual_pipeline_fixture(
+        tmp_path, reader=reader, asset_store=None
+    )
+    try:
+        updated, parents, _children = await pipeline.ingest_document(doc.id)
+        assert updated.status == "INDEXED"
+        assert all(p.metadata_json["images"] == [] for p in parents)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_manual_delete_document_cleans_assets_and_cache(tmp_path):
+    reader = _FakeReader(
+        {
+            (1, 1): [_section("01 概览", body="说明内容", page=1, panel=1)],
+            (1, 2): [],
+            (1, 3): [],
+            (1, 4): [],
+        }
+    )
+    store = _FakeAssetStore()
+    engine, _sf, doc, pipeline, _vs = await _setup_manual_pipeline_fixture(
+        tmp_path, reader=reader, asset_store=store
+    )
+    try:
+        await pipeline.ingest_document(doc.id)
+        assert (tmp_path / "manual" / str(doc.id)).exists()
+        deleted = await pipeline.delete_document(doc.id)
+        assert deleted is True
+        assert ("delete_prefix", f"kb-assets/{doc.id}/") in store.calls[-1:]
+        assert not (tmp_path / "manual" / str(doc.id)).exists()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_manual_ingest_empty_sections_fails_loudly(tmp_path):
+    reader = _FakeReader({(1, 1): [], (1, 2): [], (1, 3): [], (1, 4): []})
+    engine, session_factory, doc, pipeline, _vs = await _setup_manual_pipeline_fixture(
+        tmp_path, reader=reader, asset_store=None
+    )
+    try:
+        with pytest.raises(ValueError):
+            await pipeline.ingest_document(doc.id)
+        async with session_factory() as session:
+            saved = await KbDocumentRepository(session).get_by_id(doc.id)
+            assert saved is not None and saved.status == "FAILED"
+    finally:
+        await engine.dispose()

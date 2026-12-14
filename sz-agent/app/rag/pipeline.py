@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import asdict
+import json
 from pathlib import Path
 import re
+import shutil
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -16,6 +19,15 @@ from langchain_text_splitters import (
 from app.core.config import APP_ROOT, settings
 from app.core.logging import get_logger
 from app.infra.database import AsyncSessionFactory
+from app.rag.asset_store import AssetStore
+from app.rag.manual_chunker import build_manual_chunks
+from app.rag.manual_pages import crop_figure, render_panels
+from app.rag.manual_vision import (
+    ManualFigure,
+    ManualSection,
+    QwenVLManualReader,
+    merge_continuations,
+)
 from app.rag.models import ChildChunk, KbDocument, ParentChunk
 from app.rag.parser import MinerUDocumentParser, PdfPageMapper
 from app.rag.repository import (
@@ -116,12 +128,16 @@ class RAGPipeline:
         storage_dir: str | Path | None = None,
         chunk_size: int | None = None,
         chunk_overlap: int | None = None,
+        manual_reader: QwenVLManualReader | None = None,
+        asset_store: AssetStore | None = None,
     ) -> None:
         self._vector_store = vector_store
         self._storage_dir = Path(storage_dir or settings.rag.kb_storage_dir)
         self._parser = parser or MinerUDocumentParser(storage_dir=self._storage_dir)
         self._optimizer_model = optimizer_model
         self._session_factory = session_factory or AsyncSessionFactory
+        self._manual_reader = manual_reader
+        self._asset_store = asset_store
 
         self._markdown_splitter = MarkdownHeaderTextSplitter(
             headers_to_split_on=[
@@ -368,6 +384,180 @@ class RAGPipeline:
 
         return parent_chunks, child_orms, child_docs
 
+    def manual_cache_dir(self, doc_id: UUID | str) -> Path:
+        """返回指定说明书文档的逐栏视觉解析 JSON 缓存目录。"""
+        return self._storage_dir / "manual" / str(doc_id)
+
+    def _get_manual_reader(self) -> QwenVLManualReader:
+        if self._manual_reader is None:
+            self._manual_reader = QwenVLManualReader()
+        return self._manual_reader
+
+    @staticmethod
+    def _deserialize_cached_sections(raw_items: Any) -> list[ManualSection]:
+        if not isinstance(raw_items, list):
+            return []
+        sections: list[ManualSection] = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            figures: list[ManualFigure] = []
+            for fig in item.get("figures") or []:
+                if not isinstance(fig, dict):
+                    continue
+                bbox_raw = fig.get("bbox")
+                if not isinstance(bbox_raw, (list, tuple)) or len(bbox_raw) != 4:
+                    continue
+                figures.append(
+                    ManualFigure(
+                        bbox=(
+                            int(bbox_raw[0]),
+                            int(bbox_raw[1]),
+                            int(bbox_raw[2]),
+                            int(bbox_raw[3]),
+                        ),
+                        caption=str(fig.get("caption") or ""),
+                        show_to_user=bool(fig.get("show_to_user", False)),
+                        page=int(fig.get("page") or item.get("page") or 1),
+                        panel=int(fig.get("panel") or item.get("panel") or 1),
+                    )
+                )
+            sections.append(
+                ManualSection(
+                    title=str(item.get("title") or ""),
+                    subsection=str(item.get("subsection") or ""),
+                    body=str(item.get("body") or ""),
+                    questions=[str(q) for q in (item.get("questions") or []) if str(q).strip()],
+                    keys=[str(k) for k in (item.get("keys") or []) if str(k).strip()],
+                    figures=figures,
+                    continues_previous=bool(item.get("continues_previous", False)),
+                    page=int(item.get("page") or 1),
+                    panel=int(item.get("panel") or 1),
+                )
+            )
+        return sections
+
+    @staticmethod
+    def _render_review_markdown(
+        sections: list[ManualSection],
+        figure_urls: dict[tuple[int, int], str],
+    ) -> str:
+        """将合并后的说明书章节渲染为供管理端人工审核的 Markdown 文本。"""
+        blocks: list[str] = []
+        for si, sec in enumerate(sections):
+            lines: list[str] = []
+            if sec.title:
+                lines.append(f"## {sec.title}")
+            if sec.subsection:
+                lines.append(f"### {sec.subsection}")
+            if sec.body:
+                lines.append(sec.body)
+            for fi, fig in enumerate(sec.figures):
+                if fig.caption:
+                    lines.append(f"> 【图示】{fig.caption}")
+                url = figure_urls.get((si, fi))
+                if url:
+                    lines.append(f"![{fig.caption}]({url})")
+            if lines:
+                blocks.append("\n".join(lines))
+        return "\n\n".join(blocks)
+
+    async def _build_manual_chunks(
+        self,
+        doc: KbDocument,
+        *,
+        product_id: int | None,
+        use_cache: bool,
+    ) -> tuple[list[ParentChunk], list[ChildChunk], list[Document], str]:
+        """执行 product_guide 说明书视觉解析链路：切栏 -> Qwen-VL -> 合并 -> 裁图上传 -> 父子分块。"""
+        if not doc.file_path:
+            raise FileNotFoundError(f"文档 {doc.id} 未配置 file_path")
+
+        pdf_path = Path(doc.file_path)
+        dpi = settings.rag.manual_render_dpi
+        panels = await asyncio.to_thread(
+            render_panels,
+            pdf_path,
+            int(doc.panels_per_page or 1),
+            dpi=dpi,
+        )
+        panel_map = {(p.page, p.panel): p for p in panels}
+        cache_dir = self.manual_cache_dir(doc.id)
+
+        all_sections: list[ManualSection] = []
+        for panel in panels:
+            cache_file = cache_dir / f"p{panel.page}-{panel.panel}.json"
+            if use_cache and cache_file.exists():
+                raw_json = await asyncio.to_thread(cache_file.read_text, encoding="utf-8")
+                panel_sections = self._deserialize_cached_sections(json.loads(raw_json))
+            else:
+                reader = self._get_manual_reader()
+                panel_sections = await reader.read_panel(panel, doc_title=doc.title)
+                serialized = json.dumps(
+                    [asdict(sec) for sec in panel_sections],
+                    ensure_ascii=False,
+                    indent=2,
+                )
+
+                def _write_cache(target: Path = cache_file, content: str = serialized) -> None:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(content, encoding="utf-8")
+
+                await asyncio.to_thread(_write_cache)
+            all_sections.extend(panel_sections)
+
+        merged_sections = merge_continuations(all_sections)
+
+        figure_urls: dict[tuple[int, int], str] = {}
+        if self._asset_store is not None:
+            asset_prefix = f"kb-assets/{doc.id}/"
+            await asyncio.to_thread(self._asset_store.delete_prefix, asset_prefix)
+            for si, sec in enumerate(merged_sections):
+                for fi, fig in enumerate(sec.figures):
+                    if not fig.show_to_user:
+                        continue
+                    fig_panel = panel_map.get((fig.page, fig.panel))
+                    if fig_panel is None:
+                        continue
+                    png_bytes = await asyncio.to_thread(
+                        crop_figure,
+                        pdf_path,
+                        fig_panel,
+                        fig.bbox,
+                        dpi=dpi,
+                    )
+                    if png_bytes is None:
+                        logger.warning(
+                            "说明书插图裁剪被忽略（bbox 无效或过小）: doc=%s section=%d figure=%d bbox=%s",
+                            doc.id,
+                            si,
+                            fi,
+                            fig.bbox,
+                        )
+                        continue
+                    key = f"kb-assets/{doc.id}/s{si:02d}-f{fi}.png"
+                    url = await asyncio.to_thread(
+                        self._asset_store.put,
+                        key,
+                        png_bytes,
+                        "image/png",
+                    )
+                    figure_urls[(si, fi)] = url
+
+        filename = doc.file_name or pdf_path.name or f"{doc.id}.pdf"
+        source = _relative_source(doc.file_path, filename)
+        parent_chunks, child_orms, child_docs = build_manual_chunks(
+            merged_sections,
+            doc=doc,
+            product_id=product_id,
+            source=source,
+            filename=filename,
+            figure_urls=figure_urls,
+            child_splitter=self._child_splitter,
+        )
+        review_markdown = self._render_review_markdown(merged_sections, figure_urls)
+        return parent_chunks, child_orms, child_docs, review_markdown
+
     async def ingest_document(
         self,
         doc_id: UUID | str,
@@ -392,35 +582,49 @@ class RAGPipeline:
             raw_cache = self._parser.raw_cache_path(did)
             opt_cache = self._parser.optimized_cache_path(did)
 
-            if use_cached_markdown and raw_cache.exists() and raw_cache.read_text(encoding="utf-8").strip():
-                raw_markdown = raw_cache.read_text(encoding="utf-8")
+            if doc.category == "product_guide":
+                (
+                    parent_chunks,
+                    child_orms,
+                    child_docs,
+                    review_markdown,
+                ) = await self._build_manual_chunks(
+                    doc,
+                    product_id=product_id,
+                    use_cache=use_cached_markdown,
+                )
+                opt_cache.parent.mkdir(parents=True, exist_ok=True)
+                opt_cache.write_text(review_markdown, encoding="utf-8")
             else:
-                if not doc.file_path:
-                    raise FileNotFoundError(f"文档 {did} 未配置 file_path")
-                # mineru解析pdf
-                raw_markdown = await self._parser.parse_pdf(doc.file_path, doc_id=did)
+                if use_cached_markdown and raw_cache.exists() and raw_cache.read_text(encoding="utf-8").strip():
+                    raw_markdown = raw_cache.read_text(encoding="utf-8")
+                else:
+                    if not doc.file_path:
+                        raise FileNotFoundError(f"文档 {did} 未配置 file_path")
+                    # mineru解析pdf
+                    raw_markdown = await self._parser.parse_pdf(doc.file_path, doc_id=did)
 
-            if skip_optimize:
-                optimized_markdown = _deterministic_normalize_markdown(raw_markdown, doc.title)
-            else:
-                optimized_markdown = await self._optimize_markdown(raw_markdown, doc.title)
+                if skip_optimize:
+                    optimized_markdown = _deterministic_normalize_markdown(raw_markdown, doc.title)
+                else:
+                    optimized_markdown = await self._optimize_markdown(raw_markdown, doc.title)
 
-            opt_cache.parent.mkdir(parents=True, exist_ok=True)
-            opt_cache.write_text(optimized_markdown, encoding="utf-8")
+                opt_cache.parent.mkdir(parents=True, exist_ok=True)
+                opt_cache.write_text(optimized_markdown, encoding="utf-8")
 
-            page_mapper = (
-                await asyncio.to_thread(PdfPageMapper.from_pdf, doc.file_path)
-                if doc.file_path
-                else None
-            )
+                page_mapper = (
+                    await asyncio.to_thread(PdfPageMapper.from_pdf, doc.file_path)
+                    if doc.file_path
+                    else None
+                )
 
-            # 切分子块
-            parent_chunks, child_orms, child_docs = self._chunk(
-                optimized_markdown,
-                doc,
-                product_id=product_id,
-                page_mapper=page_mapper,
-            )
+                # 切分子块
+                parent_chunks, child_orms, child_docs = self._chunk(
+                    optimized_markdown,
+                    doc,
+                    product_id=product_id,
+                    page_mapper=page_mapper,
+                )
             if not parent_chunks or not child_docs:
                 raise ValueError(f"文档 {did} 切分结果为空")
 
@@ -480,9 +684,12 @@ class RAGPipeline:
             raise
 
     async def delete_document(self, doc_id: UUID | str) -> bool:
-        """同步删除 Milvus 子块向量、Markdown 缓存及 PostgreSQL 父子分块与文档记录。"""
+        """同步删除 Milvus 子块向量、插图资源、解析缓存及 PostgreSQL 父子分块与文档记录。"""
         did = doc_id if isinstance(doc_id, UUID) else UUID(str(doc_id))
         await self._vector_store.adelete_by_doc(did)
+
+        if self._asset_store is not None:
+            await asyncio.to_thread(self._asset_store.delete_prefix, f"kb-assets/{did}/")
 
         for cache_path in (
             self._parser.raw_cache_path(did),
@@ -490,6 +697,10 @@ class RAGPipeline:
         ):
             if cache_path.exists():
                 cache_path.unlink(missing_ok=True)
+
+        manual_dir = self.manual_cache_dir(did)
+        if manual_dir.exists():
+            await asyncio.to_thread(shutil.rmtree, manual_dir, True)
 
         async with self._session_factory() as session:
             async with session.begin():
