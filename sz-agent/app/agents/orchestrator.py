@@ -10,6 +10,7 @@ from .chitchat import init_chitchat_agent
 from .custom_keycap_order import init_custom_keycap_order_agent
 from .human_handoff import init_human_handoff_agent
 from .intent_router import router
+from .product_guide_advisor import init_product_guide_advisor
 from .recommend_order import init_recommend_order_agent
 from .schemas import CustomerAgentState
 
@@ -37,6 +38,7 @@ def route_node(
         "recommend_order",
         "custom_keycap_order",
         "after_sales",
+        "product_guide",
         "human_handoff",
         "fallback",
         "__end__",
@@ -170,6 +172,10 @@ async def init_customer_agent(checkpointer, *, guest_mode: bool = False):
         "after_sales",
         await init_after_sales_advisor(use_checkpointer=use_checkpointer, guest_mode=guest_mode),
     )
+    builder.add_node(
+        "product_guide",
+        await init_product_guide_advisor(use_checkpointer=use_checkpointer, guest_mode=guest_mode),
+    )
     builder.add_node("human_handoff", init_human_handoff_agent(guest_mode=guest_mode))
     builder.add_node("fallback", fallback_node)
 
@@ -178,6 +184,7 @@ async def init_customer_agent(checkpointer, *, guest_mode: bool = False):
     builder.add_edge("recommend_order", END)
     builder.add_edge("custom_keycap_order", END)
     builder.add_edge("after_sales", END)
+    builder.add_edge("product_guide", END)
     builder.add_edge("human_handoff", END)
     builder.add_edge("fallback", END)
 

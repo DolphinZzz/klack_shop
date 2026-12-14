@@ -94,3 +94,56 @@ async def retrieve_policy_clause(
             f"正文：\n{sanitize_customer_clause_text(parent.content)}"
         )
     return "\n\n---\n\n".join(blocks)
+
+
+@tool
+async def retrieve_product_guide(query: str, k: int = 3) -> str:
+    """检索键盘/外设产品说明书，解答连接模式、组合键、灯效、电量、按键/指示灯及驱动等使用问题。
+
+    Args:
+        query: 用户询问的产品使用、设置、组合键或指示灯问题。
+        k: 返回说明书父块数量，默认 3（上限 6）。
+    """
+    retriever = get_retriever()
+    results = await retriever.retrieve(
+        query,
+        k=max(1, min(k, 6)),
+        categories=["product_guide"],
+    )
+    if not results:
+        return (
+            "未在产品说明书中检索到相关内容。"
+            "请勿编造按键组合、参数或操作步骤，请如实告知用户并建议转人工客服确认。"
+        )
+
+    blocks: list[str] = []
+    for idx, item in enumerate(results, start=1):
+        parent = item.parent
+        section_str = " > ".join(parent.section_path or [])
+        block = (
+            f"【说明书依据 {idx}】\n"
+            f"文档：《{parent.clause_name}》\n"
+            f"章节：{section_str or '-'}\n"
+            f"正文：\n{parent.content}"
+        )
+        metadata = getattr(parent, "metadata_json", None) or {}
+        raw_images = metadata.get("images") if isinstance(metadata, dict) else None
+        image_lines: list[str] = []
+        if isinstance(raw_images, list):
+            for img in raw_images:
+                if not isinstance(img, dict):
+                    continue
+                url = str(img.get("url") or "").strip().replace("\n", "")
+                if not url:
+                    continue
+                caption = (
+                    str(img.get("caption") or "说明书插图")
+                    .strip()
+                    .replace("\n", " ")
+                    .replace("]", "\\]")
+                )
+                image_lines.append(f"![{caption}]({url})")
+        if image_lines:
+            block += "\n可附图片（如需附图请原样复制整行）：\n" + "\n".join(image_lines)
+        blocks.append(block)
+    return "\n\n---\n\n".join(blocks)

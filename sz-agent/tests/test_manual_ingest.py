@@ -693,3 +693,87 @@ async def test_run_ingest_persists_panels_per_page_on_create_and_update(tmp_path
                 assert doc2.panels_per_page == 2
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_retrieve_product_guide_formats_images():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from app.agents.tools import retrieve_product_guide
+
+    parent = SimpleNamespace(
+        clause_name="VGN V98Pro V3 说明书",
+        section_path=["VGN V98Pro V3 说明书", "02 设置"],
+        content="模式开关在键盘左侧",
+        metadata_json={"images": [{"url": "http://cdn/a.png", "caption": "键盘俯视图"}]},
+    )
+    fake = SimpleNamespace(
+        retrieve=AsyncMock(
+            return_value=[SimpleNamespace(parent=parent, score=0.9, matched_children=[])]
+        )
+    )
+    with patch("app.agents.tools.get_retriever", return_value=fake):
+        out = await retrieve_product_guide.ainvoke({"query": "模式开关在哪"})
+    assert fake.retrieve.call_args.kwargs["categories"] == ["product_guide"]
+    assert "【说明书依据 1】" in out and "章节：VGN V98Pro V3 说明书 > 02 设置" in out
+    assert "可附图片（如需附图请原样复制整行）：" in out
+    assert "![键盘俯视图](http://cdn/a.png)" in out
+
+
+@pytest.mark.asyncio
+async def test_retrieve_product_guide_without_images_and_empty():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from app.agents.tools import retrieve_product_guide
+
+    parent_no_img = SimpleNamespace(
+        clause_name="VGN V98Pro V3 说明书",
+        section_path=["VGN V98Pro V3 说明书", "05 电量查询"],
+        content="按住 FN + 右Ctrl 查看电量",
+        metadata_json={"images": []},
+    )
+    fake_no_img = SimpleNamespace(
+        retrieve=AsyncMock(
+            return_value=[SimpleNamespace(parent=parent_no_img, score=0.88, matched_children=[])]
+        )
+    )
+    with patch("app.agents.tools.get_retriever", return_value=fake_no_img):
+        out = await retrieve_product_guide.ainvoke({"query": "怎么查电量"})
+    assert "【说明书依据 1】" in out
+    assert "可附图片" not in out
+
+    fake_empty = SimpleNamespace(retrieve=AsyncMock(return_value=[]))
+    with patch("app.agents.tools.get_retriever", return_value=fake_empty):
+        empty_out = await retrieve_product_guide.ainvoke({"query": "不存在的功能"})
+    assert empty_out.startswith("未在产品说明书中检索到相关内容。")
+
+
+def test_route_node_routes_product_guide():
+    from unittest.mock import patch
+
+    from langchain_core.messages import HumanMessage
+
+    from app.agents.intent_router import router as global_router
+    from app.agents.orchestrator import route_node
+    from app.agents.schemas import RouteResult
+
+    with patch.object(
+        global_router,
+        "route",
+        return_value=RouteResult(intent="product_guide", reason="说明书问题"),
+    ):
+        cmd = route_node({"messages": [HumanMessage(content="V98Pro V3 蓝牙怎么连")]})
+    assert cmd.goto == "product_guide" and cmd.update["active_workflow"] == "product_guide"
+
+
+@pytest.mark.asyncio
+async def test_customer_graph_has_product_guide_node():
+    from app.agents.orchestrator import init_customer_agent
+    from app.agents.product_guide_advisor import PRODUCT_GUIDE_SYSTEM_PROMPT
+
+    assert "retrieve_product_guide" in PRODUCT_GUIDE_SYSTEM_PROMPT
+    assert "严禁" in PRODUCT_GUIDE_SYSTEM_PROMPT
+    graph = await init_customer_agent(None, guest_mode=True)
+    assert "product_guide" in graph.get_graph().nodes
