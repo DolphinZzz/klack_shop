@@ -208,6 +208,9 @@ export const uploadKbDocumentApi = async (params: KbUploadDTO): Promise<KbDocume
   if (trimmedTitle) {
     formData.append('title', trimmedTitle);
   }
+  if (typeof params.panelsPerPage === 'number' && Number.isFinite(params.panelsPerPage)) {
+    formData.append('panels_per_page', String(params.panelsPerPage));
+  }
   const res = await http.upload<KbDocumentRow>(ADMIN_MODULE + '/admin/cs/kb/documents/upload', formData);
   return unwrapRaw<KbDocumentRow>(res);
 };
