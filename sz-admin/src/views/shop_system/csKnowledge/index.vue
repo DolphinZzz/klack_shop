@@ -11,8 +11,9 @@
     >
       <template #tableHeader>
         <div class="kb-header">
-          <el-button v-auth="'cs.kb.upload'" type="primary" :icon="Upload" @click="openUploadDialog">
-            上传 PDF 文档
+          <el-button v-auth="'cs.kb.upload'" type="primary" :icon="Upload" @click="openUploadDialog"> 上传 PDF 文档 </el-button>
+          <el-button v-auth="'cs.kb.query_table'" type="success" plain :icon="Search" @click="openSearchDebugDrawer">
+            检索调试
           </el-button>
           <el-tag v-if="hasActiveParsing" type="warning" effect="light" class="polling-tag">
             存在待解析/解析中文档，每 5 秒自动刷新状态
@@ -71,12 +72,13 @@
 
     <KbUploadDialog ref="uploadDialogRef" @success="handleUploadSuccess" />
     <KbChunkViewerDrawer ref="chunkViewerRef" />
+    <KbSearchDebugDrawer ref="searchDebugRef" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { onActivated, onBeforeUnmount, onDeactivated, ref } from 'vue';
-import { Delete, RefreshRight, Upload, View } from '@element-plus/icons-vue';
+import { Delete, RefreshRight, Search, Upload, View } from '@element-plus/icons-vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import ProTable from '@/components/ProTable/index.vue';
 import {
@@ -93,6 +95,7 @@ import type { ColumnProps, ProTableInstance, SearchProps } from '@/components/Pr
 import type { KbDocumentQuery, KbDocumentRow } from '@/api/types/shop_system/cs';
 import KbUploadDialog from '@/views/shop_system/csKnowledge/components/KbUploadDialog.vue';
 import KbChunkViewerDrawer from '@/views/shop_system/csKnowledge/components/KbChunkViewerDrawer.vue';
+import KbSearchDebugDrawer from '@/views/shop_system/csKnowledge/components/KbSearchDebugDrawer.vue';
 
 defineOptions({
   name: 'ShopCsKnowledgeView'
@@ -103,6 +106,7 @@ const POLL_INTERVAL_MS = 5000;
 const proTableRef = ref<ProTableInstance>();
 const uploadDialogRef = ref<InstanceType<typeof KbUploadDialog>>();
 const chunkViewerRef = ref<InstanceType<typeof KbChunkViewerDrawer>>();
+const searchDebugRef = ref<InstanceType<typeof KbSearchDebugDrawer>>();
 const hasActiveParsing = ref(false);
 const reindexingId = ref<string | null>(null);
 const deletingId = ref<string | null>(null);
@@ -234,6 +238,10 @@ const openUploadDialog = () => {
 
 const openChunkViewer = (row: KbDocumentRow) => {
   chunkViewerRef.value?.open(row);
+};
+
+const openSearchDebugDrawer = () => {
+  searchDebugRef.value?.open();
 };
 
 const handleUploadSuccess = () => {
