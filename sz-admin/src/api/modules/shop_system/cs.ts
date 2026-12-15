@@ -17,6 +17,8 @@ import type {
   KbDocumentQuery,
   KbDocumentRow,
   KbReindexDTO,
+  KbSearchDebugRequest,
+  KbSearchDebugResponse,
   KbUploadDTO
 } from '@/api/types/shop_system/cs';
 
@@ -180,10 +182,7 @@ export const getCsTicketDetailApi = async (ticketId: string): Promise<CsAdminTic
 };
 
 export const replyCsTicketApi = async (ticketId: string, payload: CsAdminTicketReplyDTO): Promise<CsTicketDetail> => {
-  const res = await http.post<CsTicketDetail>(
-    ADMIN_MODULE + `/admin/cs/tickets/${encodeURIComponent(ticketId)}/reply`,
-    payload
-  );
+  const res = await http.post<CsTicketDetail>(ADMIN_MODULE + `/admin/cs/tickets/${encodeURIComponent(ticketId)}/reply`, payload);
   return unwrapRaw<CsTicketDetail>(res);
 };
 
@@ -244,4 +243,11 @@ export const getKbDocumentMarkdownApi = async (docId: string): Promise<KbDocumen
     ADMIN_MODULE + `/admin/cs/kb/documents/${encodeURIComponent(docId)}/markdown`
   );
   return unwrapRaw<KbDocumentMarkdownResponse>(res);
+};
+
+export const searchDebugKbApi = async (payload: KbSearchDebugRequest): Promise<KbSearchDebugResponse> => {
+  const res = await http.post<KbSearchDebugResponse>(ADMIN_MODULE + '/admin/cs/kb/search-debug', payload, {
+    timeout: 65000
+  });
+  return unwrapRaw<KbSearchDebugResponse>(res);
 };
