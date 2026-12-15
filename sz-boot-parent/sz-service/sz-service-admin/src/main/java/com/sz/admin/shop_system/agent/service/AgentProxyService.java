@@ -28,6 +28,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Collections;
@@ -144,13 +145,23 @@ public class AgentProxyService {
                                               HttpServletRequest request,
                                               byte[] body,
                                               ProxyIdentity identity) {
+        return forwardJson(method, upstreamPath, request, body, identity, JSON_REQUEST_TIMEOUT);
+    }
+
+    public ResponseEntity<byte[]> forwardJson(HttpMethod method,
+                                              String upstreamPath,
+                                              HttpServletRequest request,
+                                              byte[] body,
+                                              ProxyIdentity identity,
+                                              Duration timeout) {
         return forwardJson(
                 method,
                 upstreamPath,
                 request == null ? null : request.getQueryString(),
                 extractHeaders(request),
                 body,
-                identity);
+                identity,
+                timeout);
     }
 
     public ResponseEntity<byte[]> forwardJson(HttpMethod method,
@@ -159,13 +170,33 @@ public class AgentProxyService {
                                               HttpHeaders incomingHeaders,
                                               byte[] body,
                                               ProxyIdentity identity) {
+        return forwardJson(
+                method,
+                upstreamPath,
+                queryString,
+                incomingHeaders,
+                body,
+                identity,
+                JSON_REQUEST_TIMEOUT);
+    }
+
+    public ResponseEntity<byte[]> forwardJson(HttpMethod method,
+                                              String upstreamPath,
+                                              String queryString,
+                                              HttpHeaders incomingHeaders,
+                                              byte[] body,
+                                              ProxyIdentity identity,
+                                              Duration timeout) {
         if (!agentProperties.isEnabled()) {
             return jsonErrorResponse(HttpStatus.SERVICE_UNAVAILABLE, "C9999", "智能客服服务未启用");
         }
+        Duration effectiveTimeout = (timeout != null && !timeout.isNegative() && !timeout.isZero())
+                ? timeout
+                : JSON_REQUEST_TIMEOUT;
         String requestId = UUID.randomUUID().toString();
         try {
             HttpRequest upstreamRequest = buildUpstreamRequest(
-                    method, upstreamPath, queryString, incomingHeaders, body, identity, requestId, JSON_REQUEST_TIMEOUT, false);
+                    method, upstreamPath, queryString, incomingHeaders, body, identity, requestId, effectiveTimeout, false);
 
             HttpResponse<byte[]> upstreamResponse = httpClient.send(upstreamRequest, HttpResponse.BodyHandlers.ofByteArray());
             return toResponseEntity(upstreamResponse);
@@ -173,6 +204,10 @@ public class AgentProxyService {
             Thread.currentThread().interrupt();
             log.warn("Agent proxy request interrupted [requestId={}, path={}]", requestId, upstreamPath);
             return jsonErrorResponse(HttpStatus.BAD_GATEWAY, "C9999", "智能客服服务响应中断，请稍后再试");
+        } catch (HttpTimeoutException e) {
+            log.warn("Agent proxy request timed out [requestId={}, path={}, timeoutMs={}]",
+                    requestId, upstreamPath, effectiveTimeout.toMillis());
+            return jsonErrorResponse(HttpStatus.GATEWAY_TIMEOUT, "C9999", "智能客服服务响应超时，请稍后再试");
         } catch (Exception e) {
             log.error("Agent proxy request failed [requestId={}, path={}]", requestId, upstreamPath, e);
             return jsonErrorResponse(HttpStatus.BAD_GATEWAY, "C9999", "智能客服服务暂时不可用，请稍后再试");

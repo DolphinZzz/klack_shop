@@ -71,26 +71,48 @@ class QueryTransformer:
         )
         return self._model
 
-    async def transform(self, query: str, conversation_context: str = "") -> QueryPlan:
+    async def transform_with_overrides(
+        self,
+        query: str,
+        conversation_context: str = "",
+        *,
+        enable_rewrite: bool | None = None,
+        enable_hyde: bool | None = None,
+        enable_multi_hop: bool | None = None,
+    ) -> tuple[QueryPlan, bool]:
+        """支持单次调试参数覆写的查询规划方法，返回 (QueryPlan, fallback_used)。"""
         cleaned = (query or "").strip()
         if not cleaned:
-            return QueryPlan(rewritten_query="", sub_queries=[], hyde_document="", is_multi_hop=False)
+            return (
+                QueryPlan(rewritten_query="", sub_queries=[], hyde_document="", is_multi_hop=False),
+                False,
+            )
 
-        if not (self.enable_rewrite or self.enable_hyde or self.enable_multi_hop):
-            return QueryPlan(
-                rewritten_query=cleaned,
-                sub_queries=[cleaned],
-                hyde_document="",
-                is_multi_hop=False,
+        eff_rewrite = self.enable_rewrite if enable_rewrite is None else bool(enable_rewrite)
+        eff_hyde = self.enable_hyde if enable_hyde is None else bool(enable_hyde)
+        eff_multi_hop = self.enable_multi_hop if enable_multi_hop is None else bool(enable_multi_hop)
+
+        if not (eff_rewrite or eff_hyde or eff_multi_hop):
+            return (
+                QueryPlan(
+                    rewritten_query=cleaned,
+                    sub_queries=[cleaned],
+                    hyde_document="",
+                    is_multi_hop=False,
+                ),
+                False,
             )
 
         model = self._get_model()
         if model is None:
-            return QueryPlan(
-                rewritten_query=cleaned,
-                sub_queries=[cleaned],
-                hyde_document="",
-                is_multi_hop=False,
+            return (
+                QueryPlan(
+                    rewritten_query=cleaned,
+                    sub_queries=[cleaned],
+                    hyde_document="",
+                    is_multi_hop=False,
+                ),
+                True,
             )
 
         try:
@@ -104,28 +126,41 @@ class QueryTransformer:
                     HumanMessage(content=prompt_user),
                 ]
             )
-            rewritten = (plan.rewritten_query or cleaned).strip() if self.enable_rewrite else cleaned
-            if self.enable_multi_hop:
+            rewritten = (plan.rewritten_query or cleaned).strip() if eff_rewrite else cleaned
+            if eff_multi_hop:
                 sub_queries = [q.strip() for q in plan.sub_queries if q and q.strip()][:3]
                 if not sub_queries:
                     sub_queries = [rewritten]
-                is_multi = plan.is_multi_hop and len(sub_queries) > 1
+                is_multi = bool(plan.is_multi_hop) and len(sub_queries) > 1
             else:
                 sub_queries = [rewritten]
                 is_multi = False
 
-            hyde_doc = (plan.hyde_document or "").strip() if self.enable_hyde else ""
-            return QueryPlan(
-                rewritten_query=rewritten,
-                sub_queries=sub_queries,
-                hyde_document=hyde_doc,
-                is_multi_hop=is_multi,
+            hyde_doc = (plan.hyde_document or "").strip() if eff_hyde else ""
+            return (
+                QueryPlan(
+                    rewritten_query=rewritten,
+                    sub_queries=sub_queries,
+                    hyde_document=hyde_doc,
+                    is_multi_hop=is_multi,
+                ),
+                False,
             )
         except Exception as exc:
-            logger.warning("查询增强 (Rewrite/HyDE/Multi-hop) 失败，回退原始查询: %s", exc)
-            return QueryPlan(
-                rewritten_query=cleaned,
-                sub_queries=[cleaned],
-                hyde_document="",
-                is_multi_hop=False,
+            logger.warning(
+                "查询增强 (Rewrite/HyDE/Multi-hop) 失败，回退原始查询: %s",
+                type(exc).__name__,
             )
+            return (
+                QueryPlan(
+                    rewritten_query=cleaned,
+                    sub_queries=[cleaned],
+                    hyde_document="",
+                    is_multi_hop=False,
+                ),
+                True,
+            )
+
+    async def transform(self, query: str, conversation_context: str = "") -> QueryPlan:
+        plan, _ = await self.transform_with_overrides(query, conversation_context)
+        return plan
