@@ -172,6 +172,13 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
+.kc-md-image {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  border-radius: var(--kc-radius-xs);
+}
+
 .kc-kicker {
   display: inline-flex;
   align-items: center;
