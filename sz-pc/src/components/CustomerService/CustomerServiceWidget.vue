@@ -33,7 +33,12 @@ import type {
   CsStreamHandlers
 } from '@/api/types/cs';
 import { useAuthStore } from '@/stores/modules/auth';
-import { renderChatMarkdown } from '@/utils/markdown';
+import {
+  renderChatMarkdownWithImages,
+  type ChatMarkdownImage,
+  type RenderChatMarkdownResult
+} from '@/utils/markdown';
+import ChatImagePreviewModal from './ChatImagePreviewModal.vue';
 import ChatMessageCards from './ChatMessageCards.vue';
 import MyTicketPanel from './MyTicketPanel.vue';
 
@@ -58,6 +63,72 @@ const resumingInterrupt = ref(false);
 const draftInput = ref('');
 const messagesContainerRef = ref<HTMLElement | null>(null);
 const ticketPanelRef = ref<InstanceType<typeof MyTicketPanel> | null>(null);
+
+const previewVisible = ref(false);
+const previewImages = ref<ChatMarkdownImage[]>([]);
+const previewInitialIndex = ref(0);
+
+const markdownRenderCache = new Map<string, RenderChatMarkdownResult>();
+const EMPTY_MARKDOWN_RESULT: RenderChatMarkdownResult = { html: '', images: [] };
+
+const renderedAssistantMarkdownMap = computed<Record<string, RenderChatMarkdownResult>>(() => {
+  const map: Record<string, RenderChatMarkdownResult> = {};
+  const activeContents = new Set<string>();
+
+  for (const msg of messages.value) {
+    if (msg.role === 'user' || !msg.content) continue;
+    activeContents.add(msg.content);
+    let cached = markdownRenderCache.get(msg.content);
+    if (!cached) {
+      cached = renderChatMarkdownWithImages(msg.content, { collapseImages: true });
+      markdownRenderCache.set(msg.content, cached);
+    }
+    map[msg.id] = cached;
+  }
+
+  if (markdownRenderCache.size > activeContents.size + 24) {
+    for (const key of markdownRenderCache.keys()) {
+      if (!activeContents.has(key)) {
+        markdownRenderCache.delete(key);
+      }
+    }
+  }
+
+  return map;
+});
+
+const getAssistantMarkdown = (msg: CsMessage): RenderChatMarkdownResult =>
+  renderedAssistantMarkdownMap.value[msg.id] ?? EMPTY_MARKDOWN_RESULT;
+
+const openImagePreview = (images: ChatMarkdownImage[], initialIndex = 0) => {
+  if (!images.length) return;
+  previewImages.value = [...images];
+  previewInitialIndex.value = Math.min(Math.max(initialIndex, 0), images.length - 1);
+  previewVisible.value = true;
+};
+
+const closeImagePreview = () => {
+  previewVisible.value = false;
+};
+
+const handleMarkdownClick = (msg: CsMessage, event: MouseEvent) => {
+  const target = event.target as HTMLElement | null;
+  if (!target) return;
+  const trigger = target.closest<HTMLElement>('[data-cs-img-index]');
+  if (!trigger) return;
+
+  event.preventDefault();
+  event.stopPropagation();
+
+  const rawIndex = trigger.getAttribute('data-cs-img-index');
+  const parsedIndex = rawIndex !== null ? Number.parseInt(rawIndex, 10) : Number.NaN;
+  const rendered = getAssistantMarkdown(msg);
+  if (!Number.isInteger(parsedIndex) || parsedIndex < 0 || parsedIndex >= rendered.images.length) {
+    return;
+  }
+
+  openImagePreview(rendered.images, parsedIndex);
+};
 
 let activeAbortController: AbortController | null = null;
 let autoRedirectTimer: number | null = null;
@@ -111,6 +182,10 @@ const abortActiveStream = () => {
 const resetWidgetState = () => {
   clearAutoRedirectTimer();
   abortActiveStream();
+  closeImagePreview();
+  previewImages.value = [];
+  previewInitialIndex.value = 0;
+  markdownRenderCache.clear();
   sessionMessagesReqSeq += 1;
   loadingSessions.value = false;
   loadingMessages.value = false;
@@ -670,9 +745,17 @@ watch(
   }
 );
 
+watch(drawerOpen, open => {
+  if (!open) {
+    closeImagePreview();
+  }
+});
+
 onBeforeUnmount(() => {
   clearAutoRedirectTimer();
   abortActiveStream();
+  closeImagePreview();
+  markdownRenderCache.clear();
 });
 </script>
 
@@ -696,6 +779,7 @@ onBeforeUnmount(() => {
       direction="rtl"
       size="min(460px, 100vw)"
       :with-header="false"
+      :close-on-press-escape="!previewVisible"
       append-to-body
       class="kc-cs-drawer"
     >
@@ -852,7 +936,8 @@ onBeforeUnmount(() => {
                   <div
                     v-else
                     class="kc-cs-markdown"
-                    v-html="renderChatMarkdown(msg.content)"
+                    @click="handleMarkdownClick(msg, $event)"
+                    v-html="getAssistantMarkdown(msg).html"
                   />
                 </template>
                 <div v-else-if="msg.streaming" class="kc-cs-typing">
@@ -949,6 +1034,13 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </el-drawer>
+
+    <ChatImagePreviewModal
+      v-model:visible="previewVisible"
+      :images="previewImages"
+      :initial-index="previewInitialIndex"
+      @close="closeImagePreview"
+    />
   </template>
 </template>
 
@@ -1418,6 +1510,69 @@ onBeforeUnmount(() => {
   :deep(a) {
     color: var(--kc-accent);
     text-decoration: underline;
+  }
+
+  :deep(img) {
+    max-width: 100%;
+    height: auto;
+    display: block;
+    border-radius: 8px;
+  }
+
+  :deep(.kc-cs-img-trigger) {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    max-width: 100%;
+    margin: 2px 3px 2px 1px;
+    padding: 1px 8px 1px 6px;
+    border: 1px solid var(--kc-accent-border);
+    border-radius: 999px;
+    background: var(--kc-accent-soft);
+    color: var(--kc-accent);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.5;
+    white-space: nowrap;
+    vertical-align: baseline;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 100ms ease;
+  }
+
+  :deep(.kc-cs-img-trigger:hover) {
+    background: var(--kc-accent);
+    border-color: var(--kc-accent);
+    color: #ffffff;
+  }
+
+  :deep(.kc-cs-img-trigger:active) {
+    transform: scale(0.97);
+  }
+
+  :deep(.kc-cs-img-trigger:focus-visible) {
+    outline: 2px solid var(--kc-accent);
+    outline-offset: 2px;
+  }
+
+  :deep(.kc-cs-img-trigger-icon) {
+    display: inline-block;
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+    background-color: currentColor;
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='16' rx='2'/%3E%3Ccircle cx='8.5' cy='9.5' r='1.5'/%3E%3Cpath d='M21 15l-5-5L5 20'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='16' rx='2'/%3E%3Ccircle cx='8.5' cy='9.5' r='1.5'/%3E%3Cpath d='M21 15l-5-5L5 20'/%3E%3C/svg%3E");
+    -webkit-mask-size: contain;
+    mask-size: contain;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-position: center;
+    mask-position: center;
+  }
+
+  :deep(.kc-cs-img-trigger-label) {
+    line-height: 1.4;
   }
 
   :deep(.kc-md-table-wrap) {

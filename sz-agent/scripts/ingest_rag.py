@@ -12,6 +12,8 @@ import sys
 from app.core.config import APP_ROOT, settings
 from app.core.logging import configure_logging, get_logger
 from app.infra.database import AsyncSessionFactory, close_database, init_database
+from app.rag.asset_store import build_asset_store
+from app.rag.manual_vision import QwenVLManualReader
 from app.rag.pipeline import RAGPipeline
 from app.rag.repository import KbDocumentRepository, ParentChunkRepository
 from app.rag.vector_store import HybridMilvusVectorStore
@@ -43,7 +45,11 @@ _KNOWN_DOCUMENT_META: tuple[tuple[str, str, str], ...] = (
 
 
 def infer_document_metadata(pdf_path: Path) -> tuple[str, str]:
+    clean_title = re.sub(r"^\d+[_-]+", "", pdf_path.stem).replace("_", " ").strip()
     stem_lower = pdf_path.stem.lower()
+    if "说明书" in pdf_path.stem or "manual" in stem_lower:
+        return clean_title or pdf_path.stem, "product_guide"
+
     for pattern, title, category in _KNOWN_DOCUMENT_META:
         if pattern in stem_lower:
             return title, category
@@ -57,7 +63,6 @@ def infer_document_metadata(pdf_path: Path) -> tuple[str, str]:
     else:
         category = "consumer_law"
 
-    clean_title = re.sub(r"^\d+[_-]+", "", pdf_path.stem).replace("_", " ").strip()
     return clean_title or pdf_path.stem, category
 
 
@@ -69,7 +74,11 @@ async def run_ingest(
     skip_optimize: bool = False,
     force: bool = False,
     recreate_collection: bool = False,
+    panels_per_page: int | None = None,
 ) -> int:
+    if panels_per_page is not None and not (1 <= panels_per_page <= 6):
+        raise ValueError(f"panels_per_page 必须在 1–6 之间，当前值: {panels_per_page}")
+
     await init_database()
 
     if not docs_dir.exists():
@@ -87,7 +96,11 @@ async def run_ingest(
         return 0
 
     vector_store = HybridMilvusVectorStore()
-    pipeline = RAGPipeline(vector_store)
+    pipeline = RAGPipeline(
+        vector_store,
+        manual_reader=QwenVLManualReader(),
+        asset_store=build_asset_store(),
+    )
     failed = 0
 
     try:
@@ -118,6 +131,7 @@ async def run_ingest(
                             file_sha256=file_sha256,
                             file_size=len(raw_bytes),
                             mineru_mode=settings.rag.mineru_mode,
+                            panels_per_page=panels_per_page if panels_per_page is not None else 1,
                             uploaded_by=None,
                             status="PENDING",
                         )
@@ -126,6 +140,8 @@ async def run_ingest(
                         doc.file_name = pdf_path.name
                         doc.file_sha256 = file_sha256
                         doc.file_size = len(raw_bytes)
+                        if panels_per_page is not None:
+                            doc.panels_per_page = panels_per_page
                         await session.flush()
 
                     existing_parents = await parent_repo.count_by_doc(doc.id)
@@ -185,6 +201,14 @@ def main() -> None:
         action="store_true",
         help="若 Milvus 集合 Schema 不兼容（如旧版单向量集合），自动删除并重建",
     )
+    parser.add_argument(
+        "--panels-per-page",
+        type=int,
+        default=None,
+        choices=range(1, 7),
+        metavar="[1-6]",
+        help="产品说明书每页分栏数（1-6，折页说明书按实际横排栏数填写）",
+    )
     args = parser.parse_args()
 
     exit_code = asyncio.run(
@@ -195,6 +219,7 @@ def main() -> None:
             skip_optimize=args.skip_optimize,
             force=args.force,
             recreate_collection=args.recreate_collection,
+            panels_per_page=args.panels_per_page,
         )
     )
     sys.exit(exit_code)

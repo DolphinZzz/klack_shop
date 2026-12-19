@@ -5,7 +5,8 @@ from collections import defaultdict
 import hashlib
 from pathlib import Path
 import re
-from typing import Annotated, Literal
+import time
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import (
@@ -22,7 +23,9 @@ from fastapi import (
     UploadFile,
     status,
 )
-from sqlalchemy.exc import IntegrityError
+from langchain.chat_models import init_chat_model
+from langchain_core.messages import HumanMessage, SystemMessage
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -32,17 +35,34 @@ from app.modules.client_compat.router import verify_internal_secret
 from app.modules.kb_admin.schemas import (
     DeleteKbDocumentResponse,
     KbChildChunkResponse,
+    KbChunkMetadataResponse,
     KbDocumentChunksResponse,
     KbDocumentMarkdownResponse,
     KbDocumentPageResponse,
     KbDocumentResponse,
     KbParentChunkResponse,
     KbReindexRequest,
+    KbSearchDebugEffectiveParams,
+    KbSearchDebugFinalParent,
+    KbSearchDebugGeneratedAnswer,
+    KbSearchDebugMatchedChild,
+    KbSearchDebugParentImage,
+    KbSearchDebugQueryPlan,
+    KbSearchDebugRecallHit,
+    KbSearchDebugRequest,
+    KbSearchDebugRerankItem,
+    KbSearchDebugRerankStage,
+    KbSearchDebugResponse,
+    KbSearchDebugRetrievalProcess,
+    KbSearchDebugRrfCandidate,
+    KbSearchDebugStageTimings,
+    KbSearchDebugSubQueryTrace,
+    KbSearchDebugSummary,
     VALID_KB_CATEGORIES,
     VALID_KB_STATUSES,
     compute_total_pages,
 )
-from app.rag import get_rag_pipeline
+from app.rag import get_rag_pipeline, get_retriever
 from app.rag.repository import (
     ChildChunkRepository,
     KbDocumentRepository,
@@ -53,6 +73,14 @@ logger = get_logger(__name__)
 
 MAX_KB_PDF_BYTES = 50 * 1024 * 1024
 _UNSAFE_FILENAME_CHARS_RE = re.compile(r"[\x00-\x1f\x7f\"'<>|?*:\\/]+")
+_HTTP_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
+_DEBUG_ANSWER_TIMEOUT_SECONDS = 25.0
+_DEBUG_ANSWER_SYSTEM_PROMPT = """
+你是咔嗒造物知识库 RAG 检索调试助手。请严格遵循以下规则生成参考回答：
+1. 只能依据本次检索到的知识库父块正文与关联插图说明作答，严禁编造任何未在依据中出现的参数、按键组合、价格、政策或结论。
+2. 如实结合依据清晰分点作答，必要时可注明参考的章节名称或插图说明。
+3. 如果检索到的依据不足以完整回答问题，请明确指出依据中未涵盖的部分，不要自行猜测。
+""".strip()
 
 router = APIRouter(
     prefix="/internal/cs/admin/kb",
@@ -109,6 +137,181 @@ def _resolve_storage_dir(request: Request) -> Path:
 
 def _resolve_pipeline(request: Request):
     return getattr(request.app.state, "rag_pipeline", None) or get_rag_pipeline()
+
+
+def _resolve_retriever(request: Request):
+    return getattr(request.app.state, "rag_retriever", None) or get_retriever()
+
+
+def _extract_parent_images(parent: Any) -> list[KbSearchDebugParentImage]:
+    meta = getattr(parent, "metadata_json", None)
+    if not isinstance(meta, dict):
+        return []
+    raw_images = meta.get("images")
+    if not isinstance(raw_images, list):
+        return []
+    images: list[KbSearchDebugParentImage] = []
+    for item in raw_images:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        if not _HTTP_URL_RE.match(url):
+            continue
+        caption = str(item.get("caption") or "").strip()
+        images.append(KbSearchDebugParentImage(url=url, caption=caption))
+    return images
+
+
+def _extract_llm_content(resp: Any) -> str:
+    content = getattr(resp, "content", resp)
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and item.get("text"):
+                parts.append(str(item["text"]))
+        return "\n".join(p.strip() for p in parts if p and p.strip()).strip()
+    return str(content or "").strip()
+
+
+def _map_retrieval_exception(exc: Exception) -> HTTPException:
+    """将底层检索异常映射为脱敏 502/503 HTTP 响应，严禁泄露密钥、连接串或堆栈。"""
+    if isinstance(exc, SQLAlchemyError):
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="知识库数据库连接异常，请稍后重试",
+        )
+    mod_name = type(exc).__module__.lower()
+    cls_name = type(exc).__name__.lower()
+    if "milvus" in mod_name or "milvus" in cls_name:
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="向量检索服务（Milvus）暂时不可用，请检查集合状态或网络连接",
+        )
+    if (
+        isinstance(exc, ValueError)
+        and "dashscope" in str(exc).lower()
+    ) or any(tok in mod_name for tok in ("openai", "httpx")):
+        return HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="向量嵌入模型服务调用失败，请检查模型配置或网络状态",
+        )
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="知识库检索服务暂时不可用，请稍后重试",
+    )
+
+
+async def _generate_debug_answer(
+    request: Request,
+    query: str,
+    final_parents: list[KbSearchDebugFinalParent],
+) -> KbSearchDebugGeneratedAnswer:
+    if not final_parents:
+        return KbSearchDebugGeneratedAnswer(
+            enabled=True,
+            model=None,
+            answer=None,
+            elapsed_ms=0.0,
+            error="未检索到可用依据，已跳过参考回答生成",
+        )
+
+    custom_model = getattr(request.app.state, "kb_debug_answer_model", None)
+    if custom_model is None:
+        if not (settings.llm.api_key or "").strip():
+            return KbSearchDebugGeneratedAnswer(
+                enabled=True,
+                model=None,
+                answer=None,
+                elapsed_ms=0.0,
+                error="未配置 DEEPSEEK_API_KEY，无法生成参考回答",
+            )
+        model_name = settings.llm.chat_model
+        model = init_chat_model(
+            model=settings.llm.chat_model,
+            model_provider="deepseek",
+            api_key=settings.llm.api_key,
+            base_url=settings.llm.base_url,
+            temperature=0,
+        )
+    else:
+        model = custom_model
+        model_name = str(getattr(custom_model, "model_name", None) or settings.llm.chat_model)
+
+    evidence_blocks: list[str] = []
+    for item in final_parents:
+        section = " > ".join(item.section_path) if item.section_path else "-"
+        block_lines = [
+            f"【依据 {item.rank}】",
+            f"文档：《{item.clause_name}》",
+            f"章节：{section}",
+            f"页码：第 {item.page} 页",
+            f"正文：\n{item.content}",
+        ]
+        if item.images:
+            img_lines = [
+                f"- {img.caption or '参考插图'} ({img.url})" for img in item.images
+            ]
+            block_lines.append("关联插图：\n" + "\n".join(img_lines))
+        evidence_blocks.append("\n".join(block_lines))
+
+    prompt_user = (
+        f"测试问题：{query}\n\n"
+        f"以下是本次 RAG 检索命中的知识库依据（共 {len(final_parents)} 条）：\n\n"
+        + "\n\n---\n\n".join(evidence_blocks)
+    )
+
+    started = time.perf_counter()
+    try:
+        resp = await asyncio.wait_for(
+            model.ainvoke(
+                [
+                    SystemMessage(content=_DEBUG_ANSWER_SYSTEM_PROMPT),
+                    HumanMessage(content=prompt_user),
+                ]
+            ),
+            timeout=_DEBUG_ANSWER_TIMEOUT_SECONDS,
+        )
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+        answer_text = _extract_llm_content(resp)
+        if not answer_text:
+            return KbSearchDebugGeneratedAnswer(
+                enabled=True,
+                model=model_name,
+                answer=None,
+                elapsed_ms=elapsed_ms,
+                error="大模型返回空内容，已仅返回检索结果",
+            )
+        return KbSearchDebugGeneratedAnswer(
+            enabled=True,
+            model=model_name,
+            answer=answer_text,
+            elapsed_ms=elapsed_ms,
+            error=None,
+        )
+    except TimeoutError:
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+        logger.warning("知识库检索调试参考回答生成超时")
+        return KbSearchDebugGeneratedAnswer(
+            enabled=True,
+            model=model_name,
+            answer=None,
+            elapsed_ms=elapsed_ms,
+            error="大模型生成参考回答超时，已仅返回检索结果",
+        )
+    except Exception as exc:
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+        logger.warning("知识库检索调试参考回答生成失败: %s", type(exc).__name__)
+        return KbSearchDebugGeneratedAnswer(
+            enabled=True,
+            model=model_name,
+            answer=None,
+            elapsed_ms=elapsed_ms,
+            error="大模型生成参考回答失败，已仅返回检索结果",
+        )
 
 
 async def _run_kb_ingestion_task(
@@ -188,6 +391,7 @@ async def upload_kb_document(
     category: str = Form(default="mall_policy"),
     title: str | None = Form(default=None),
     product_id: int | None = Form(default=None),
+    panels_per_page: int = Form(default=1, ge=1, le=6),
     admin_id: Annotated[int | None, Header(alias="X-Admin-Id")] = None,
     session: AsyncSession = Depends(get_session),
 ) -> KbDocumentResponse:
@@ -242,6 +446,7 @@ async def upload_kb_document(
             file_sha256=file_sha256,
             file_size=len(raw_bytes),
             mineru_mode=settings.rag.mineru_mode,
+            panels_per_page=panels_per_page,
             uploaded_by=admin_id,
             status="PENDING",
         )
@@ -450,4 +655,247 @@ async def get_kb_document_markdown(
         filename=doc.file_name,
         source_type="none",
         markdown="",
+    )
+
+
+@router.post("/search-debug", response_model=KbSearchDebugResponse)
+async def search_debug_kb(
+    request: Request,
+    payload: KbSearchDebugRequest,
+) -> KbSearchDebugResponse:
+    """管理端知识库 RAG 混合检索与精排全链路调试接口（纯只读，不落库）。"""
+    total_started = time.perf_counter()
+    retriever = _resolve_retriever(request)
+    try:
+        trace = await retriever.retrieve_with_trace(
+            payload.query,
+            k=payload.top_k,
+            fetch_k=payload.fetch_k,
+            rerank_top_n=payload.rerank_top_n,
+            rerank_min_score=payload.rerank_min_score,
+            product_id=payload.product_id,
+            categories=payload.categories,
+            doc_id=payload.doc_id,
+            enable_query_rewrite=payload.enable_query_rewrite,
+            enable_hyde=payload.enable_hyde,
+            enable_multi_hop=payload.enable_multi_hop,
+            enable_rerank=payload.enable_rerank,
+            enable_image_backfill=payload.enable_image_backfill,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("知识库 RAG 检索调试执行失败: %s", type(exc).__name__)
+        raise _map_retrieval_exception(exc) from exc
+
+    sub_query_traces: list[KbSearchDebugSubQueryTrace] = []
+    for sq_trace in trace.sub_query_traces:
+        dense_hits = [
+            KbSearchDebugRecallHit(
+                chunk_id=hit.chunk_id,
+                parent_id=hit.parent_id,
+                doc_id=hit.doc_id,
+                clause_name=hit.clause_name,
+                category=hit.category,
+                section_path=list(hit.section_path or []),
+                page=int((hit.metadata or {}).get("page") or 1),
+                chunk_index=int((hit.metadata or {}).get("chunk_index") or 0),
+                content=hit.text,
+                score=round(float(hit.score), 6),
+                rank=idx,
+                channel="dense",
+            )
+            for idx, hit in enumerate(sq_trace.dense_hits, start=1)
+        ]
+        sparse_hits = [
+            KbSearchDebugRecallHit(
+                chunk_id=hit.chunk_id,
+                parent_id=hit.parent_id,
+                doc_id=hit.doc_id,
+                clause_name=hit.clause_name,
+                category=hit.category,
+                section_path=list(hit.section_path or []),
+                page=int((hit.metadata or {}).get("page") or 1),
+                chunk_index=int((hit.metadata or {}).get("chunk_index") or 0),
+                content=hit.text,
+                score=round(float(hit.score), 6),
+                rank=idx,
+                channel="sparse",
+            )
+            for idx, hit in enumerate(sq_trace.sparse_hits, start=1)
+        ]
+        sub_query_traces.append(
+            KbSearchDebugSubQueryTrace(
+                sub_query=sq_trace.sub_query,
+                dense_query=sq_trace.dense_query,
+                dense_hit_count=len(dense_hits),
+                sparse_hit_count=len(sparse_hits),
+                dense_hits=dense_hits,
+                sparse_hits=sparse_hits,
+            )
+        )
+
+    rrf_candidates = [
+        KbSearchDebugRrfCandidate(
+            chunk_id=cand.chunk.chunk_id,
+            parent_id=cand.chunk.parent_id,
+            doc_id=cand.chunk.doc_id,
+            clause_name=cand.chunk.clause_name,
+            category=cand.chunk.category,
+            section_path=list(cand.chunk.section_path or []),
+            page=int((cand.chunk.metadata or {}).get("page") or 1),
+            chunk_index=int((cand.chunk.metadata or {}).get("chunk_index") or 0),
+            content=cand.chunk.text,
+            rrf_score=round(float(cand.rrf_score), 6),
+            rrf_rank=cand.rrf_rank,
+            dense_rank=cand.dense_rank,
+            dense_score=round(float(cand.dense_score), 6) if cand.dense_score is not None else None,
+            sparse_rank=cand.sparse_rank,
+            sparse_score=round(float(cand.sparse_score), 6) if cand.sparse_score is not None else None,
+            in_rerank_window=cand.in_rerank_window,
+        )
+        for cand in trace.rrf_candidates
+    ]
+
+    rerank_items = [
+        KbSearchDebugRerankItem(
+            chunk_id=item.chunk.chunk_id,
+            parent_id=item.chunk.parent_id,
+            doc_id=item.chunk.doc_id,
+            clause_name=item.chunk.clause_name,
+            category=item.chunk.category,
+            section_path=list(item.chunk.section_path or []),
+            page=int((item.chunk.metadata or {}).get("page") or 1),
+            chunk_index=int((item.chunk.metadata or {}).get("chunk_index") or 0),
+            content=item.chunk.text,
+            rrf_rank=item.rrf_rank,
+            rrf_score=round(float(item.rrf_score), 6),
+            rerank_rank=item.rerank_rank,
+            rerank_score=(
+                round(float(item.rerank_score), 6) if item.rerank_score is not None else None
+            ),
+            rank_delta=item.rank_delta,
+            passed_threshold=item.passed_threshold,
+            selected_for_parent=item.selected_for_parent,
+        )
+        for item in trace.rerank_stage.items
+    ]
+
+    rerank_stage = KbSearchDebugRerankStage(
+        enabled=trace.rerank_stage.enabled,
+        model=trace.rerank_stage.model,
+        rerank_query=trace.rerank_stage.rerank_query,
+        input_count=trace.rerank_stage.input_count,
+        returned_count=trace.rerank_stage.returned_count,
+        filtered_out_count=trace.rerank_stage.filtered_out_count,
+        min_score=trace.rerank_stage.min_score,
+        fallback_used=trace.rerank_stage.fallback_used,
+        fallback_reason=trace.rerank_stage.fallback_reason,
+        elapsed_ms=trace.rerank_stage.elapsed_ms,
+        items=rerank_items,
+    )
+
+    final_parents: list[KbSearchDebugFinalParent] = []
+    for p_trace in trace.final_parents:
+        parent = p_trace.parent
+        matched_children = [
+            KbSearchDebugMatchedChild(
+                chunk_id=mc.chunk.chunk_id,
+                chunk_index=int((mc.chunk.metadata or {}).get("chunk_index") or 0),
+                page=int((mc.chunk.metadata or {}).get("page") or 1),
+                content=mc.chunk.text,
+                score=round(float(mc.score), 6),
+                rrf_rank=mc.rrf_rank,
+                rerank_rank=mc.rerank_rank,
+            )
+            for mc in p_trace.matched_children
+        ]
+        final_parents.append(
+            KbSearchDebugFinalParent(
+                rank=p_trace.rank,
+                parent_id=str(parent.id),
+                doc_id=str(parent.doc_id),
+                product_id=parent.product_id,
+                clause_name=parent.clause_name,
+                category=parent.category,
+                section_path=list(parent.section_path or []),
+                page=int(parent.page),
+                score=round(float(p_trace.score), 6),
+                score_source=p_trace.score_source,
+                is_image_backfill=p_trace.is_image_backfill,
+                content=parent.content,
+                images=_extract_parent_images(parent),
+                matched_children=matched_children,
+                metadata=KbChunkMetadataResponse(**parent.to_metadata()),
+            )
+        )
+
+    if payload.generate_answer:
+        generated_answer = await _generate_debug_answer(request, payload.query, final_parents)
+    else:
+        generated_answer = KbSearchDebugGeneratedAnswer(
+            enabled=False,
+            model=None,
+            answer=None,
+            elapsed_ms=0.0,
+            error=None,
+        )
+
+    total_ms = round((time.perf_counter() - total_started) * 1000, 1)
+    stage_timings = KbSearchDebugStageTimings(
+        query_transform=trace.stage_timings_ms.query_transform,
+        vector_recall=trace.stage_timings_ms.vector_recall,
+        rrf_merge=trace.stage_timings_ms.rrf_merge,
+        rerank=trace.stage_timings_ms.rerank,
+        parent_fetch=trace.stage_timings_ms.parent_fetch,
+        image_backfill=trace.stage_timings_ms.image_backfill,
+        answer_generation=generated_answer.elapsed_ms,
+        total=total_ms,
+    )
+
+    return KbSearchDebugResponse(
+        query=payload.query,
+        effective_params=KbSearchDebugEffectiveParams(
+            categories=trace.effective_categories,
+            doc_id=trace.effective_doc_id,
+            product_id=trace.effective_product_id,
+            top_k=trace.effective_top_k,
+            fetch_k=trace.effective_fetch_k,
+            rerank_window_size=trace.rerank_window_size,
+            rerank_top_n=trace.effective_rerank_top_n,
+            rerank_min_score=trace.effective_rerank_min_score,
+            enable_query_rewrite=trace.effective_enable_query_rewrite,
+            enable_hyde=trace.effective_enable_hyde,
+            enable_multi_hop=trace.effective_enable_multi_hop,
+            enable_rerank=trace.effective_enable_rerank,
+            enable_image_backfill=trace.effective_enable_image_backfill,
+            generate_answer=payload.generate_answer,
+        ),
+        query_plan=KbSearchDebugQueryPlan(
+            original_query=payload.query,
+            rewritten_query=trace.query_plan.rewritten_query,
+            sub_queries=list(trace.query_plan.sub_queries or []),
+            hyde_document=trace.query_plan.hyde_document,
+            is_multi_hop=trace.query_plan.is_multi_hop,
+            fallback_used=trace.query_plan_fallback_used,
+            elapsed_ms=trace.query_plan_elapsed_ms,
+        ),
+        retrieval_process=KbSearchDebugRetrievalProcess(
+            sub_query_traces=sub_query_traces,
+            rrf_candidates=rrf_candidates,
+            rerank_stage=rerank_stage,
+            stage_timings_ms=stage_timings,
+        ),
+        final_parents=final_parents,
+        generated_answer=generated_answer,
+        summary=KbSearchDebugSummary(
+            dense_total_hits=trace.summary.dense_total_hits,
+            sparse_total_hits=trace.summary.sparse_total_hits,
+            rrf_candidate_count=trace.summary.rrf_candidate_count,
+            rerank_input_count=trace.summary.rerank_input_count,
+            rerank_passed_count=trace.summary.rerank_passed_count,
+            rerank_filtered_count=trace.summary.rerank_filtered_count,
+            final_parent_count=trace.summary.final_parent_count,
+            image_backfill_count=trace.summary.image_backfill_count,
+        ),
     )

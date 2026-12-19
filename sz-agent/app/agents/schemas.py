@@ -9,6 +9,7 @@ Intent = Literal[
     "recommend_order",
     "custom_keycap_order",
     "after_sales",
+    "product_guide",
     "human_handoff",
     "fallback",
 ]

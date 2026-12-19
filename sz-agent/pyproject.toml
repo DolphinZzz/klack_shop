@@ -26,6 +26,9 @@ dependencies = [
     "pypdf>=5.0.0",
     "reportlab>=4.2.0",
     "python-multipart>=0.0.18",
+    "pymupdf>=2.2",
+    "openai>=3.60.0",
+    "qiniu>=7.20.1",
 ]
 
 [project.optional-dependencies]

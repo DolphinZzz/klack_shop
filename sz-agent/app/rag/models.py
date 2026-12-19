@@ -41,6 +41,12 @@ class KbDocument(Base, CreateAtMixin, UpdateAtMixin):
     file_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     file_size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     mineru_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    panels_per_page: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default=text("1"),
+    )
     status: Mapped[str] = mapped_column(
         String(16),
         nullable=False,

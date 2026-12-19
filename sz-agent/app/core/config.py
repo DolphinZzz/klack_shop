@@ -148,6 +148,23 @@ class RAGSettings(EnvSettings):
     enable_multi_hop: bool = Field(alias="RAG_ENABLE_MULTI_HOP", default=True)
     fetch_k: int = Field(alias="RAG_FETCH_K", default=12)
     default_top_k: int = Field(alias="RAG_DEFAULT_TOP_K", default=4)
+    vl_model: str = Field(alias="QWEN_VL_MODEL", default="qwen3-vl-plus")
+    vl_timeout_seconds: int = Field(alias="QWEN_VL_TIMEOUT_SECONDS", default=120)
+    vl_high_resolution: bool = Field(alias="QWEN_VL_HIGH_RES", default=True)
+    manual_render_dpi: int = Field(alias="MANUAL_RENDER_DPI", default=300)
+    # 知识库插图七牛云 OSS 配置（优先读取 KB_ASSET_* 显式覆写，否则直接复用项目既有 OSS_* 配置）
+    oss_provider: str = Field(alias="OSS_PROVIDER", default="")
+    oss_endpoint: str = Field(alias="OSS_ENDPOINT", default="")
+    oss_access_key: str = Field(alias="OSS_ACCESS_KEY", default="")
+    oss_secret_key: str = Field(alias="OSS_SECRET_KEY", default="")
+    oss_bucket_name: str = Field(alias="OSS_BUCKET_NAME", default="")
+    oss_domain: str = Field(alias="OSS_DOMAIN", default="")
+    oss_scheme: str = Field(alias="OSS_SCHEME", default="")
+    kb_asset_access_key: str = Field(alias="KB_ASSET_ACCESS_KEY", default="")
+    kb_asset_secret_key: str = Field(alias="KB_ASSET_SECRET_KEY", default="")
+    kb_asset_bucket: str = Field(alias="KB_ASSET_BUCKET", default="")
+    kb_asset_public_base_url: str = Field(alias="KB_ASSET_PUBLIC_BASE_URL", default="")
+    kb_asset_key_prefix: str = Field(alias="KB_ASSET_KEY_PREFIX", default="kb-assets")
 
 
 class Settings(BaseSettings):

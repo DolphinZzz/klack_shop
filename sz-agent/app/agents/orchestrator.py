@@ -1,6 +1,6 @@
 from typing import Literal
 
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.constants import END, START
 from langgraph.graph import StateGraph
 from langgraph.types import Command
@@ -9,7 +9,8 @@ from .after_sales_advisor import init_after_sales_advisor
 from .chitchat import init_chitchat_agent
 from .custom_keycap_order import init_custom_keycap_order_agent
 from .human_handoff import init_human_handoff_agent
-from .intent_router import router
+from .intent_router import is_product_guide_model_followup, router
+from .product_guide_advisor import init_product_guide_advisor
 from .recommend_order import init_recommend_order_agent
 from .schemas import CustomerAgentState
 
@@ -29,6 +30,19 @@ def find_previous_ai_message(messages: list[BaseMessage]) -> str:
     return ""
 
 
+def find_previous_human_message(messages: list[BaseMessage]) -> str:
+    """查找本轮用户提问之前最近一条用户消息，帮助路由理解多轮型号追问等上下文。"""
+    for message in reversed(messages[:-1]):
+        if not isinstance(message, HumanMessage):
+            continue
+        text = getattr(message, "text", None) or (
+            message.content if isinstance(message.content, str) else ""
+        )
+        if text and text.strip():
+            return text.strip()
+    return ""
+
+
 def route_node(
     state: CustomerAgentState,
 ) -> Command[
@@ -37,6 +51,7 @@ def route_node(
         "recommend_order",
         "custom_keycap_order",
         "after_sales",
+        "product_guide",
         "human_handoff",
         "fallback",
         "__end__",
@@ -57,6 +72,7 @@ def route_node(
 
     messages = state["messages"]
     previous_ai_message = find_previous_ai_message(messages)
+    previous_human_message = find_previous_human_message(messages)
     latest_msg = messages[-1]
     query = getattr(latest_msg, "text", None) or (
         latest_msg.content if isinstance(latest_msg.content, str) else ""
@@ -74,10 +90,10 @@ def route_node(
         if isinstance(u, str) and u.strip()
     ]
 
-    context_lines = [
-        f"上一轮工作流：{previous_workflow}",
-        f"上一轮 AI 回复：{previous_ai_message}",
-    ]
+    context_lines = [f"上一轮工作流：{previous_workflow}"]
+    if previous_human_message:
+        context_lines.append(f"上一轮用户提问：{previous_human_message}")
+    context_lines.append(f"上一轮 AI 回复：{previous_ai_message}")
     if image_urls:
         context_lines.append(f"[用户本轮上传了 {len(image_urls)} 张定制图案图片]")
     context = "\n".join(context_lines)
@@ -131,6 +147,12 @@ def route_node(
     # 上一轮为定制流时，短句/模糊追问避免被降级为 fallback
     if previous_workflow == "custom_keycap_order" and target_intent == "fallback":
         target_intent = "custom_keycap_order"
+    # 上一轮为产品说明书咨询时，用户仅补充产品型号或短追问应保持在 product_guide
+    if previous_workflow == "product_guide" and (
+        target_intent == "fallback"
+        or (target_intent == "recommend_order" and is_product_guide_model_followup(query))
+    ):
+        target_intent = "product_guide"
 
     return Command(
         update={
@@ -170,6 +192,10 @@ async def init_customer_agent(checkpointer, *, guest_mode: bool = False):
         "after_sales",
         await init_after_sales_advisor(use_checkpointer=use_checkpointer, guest_mode=guest_mode),
     )
+    builder.add_node(
+        "product_guide",
+        await init_product_guide_advisor(use_checkpointer=use_checkpointer, guest_mode=guest_mode),
+    )
     builder.add_node("human_handoff", init_human_handoff_agent(guest_mode=guest_mode))
     builder.add_node("fallback", fallback_node)
 
@@ -178,6 +204,7 @@ async def init_customer_agent(checkpointer, *, guest_mode: bool = False):
     builder.add_edge("recommend_order", END)
     builder.add_edge("custom_keycap_order", END)
     builder.add_edge("after_sales", END)
+    builder.add_edge("product_guide", END)
     builder.add_edge("human_handoff", END)
     builder.add_edge("fallback", END)
 

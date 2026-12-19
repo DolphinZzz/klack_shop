@@ -45,10 +45,15 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -57,7 +62,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -503,7 +511,8 @@ class AgentProxyServiceTest {
                 Map.entry("reindexKbDocument", "cs.kb.upload"),
                 Map.entry("deleteKbDocument", "cs.kb.delete"),
                 Map.entry("getKbDocumentChunks", "cs.kb.query_table"),
-                Map.entry("getKbDocumentMarkdown", "cs.kb.query_table"));
+                Map.entry("getKbDocumentMarkdown", "cs.kb.query_table"),
+                Map.entry("searchDebugKb", "cs.kb.query_table"));
 
         int adminEndpoints = 0;
         for (Method method : AdminCsController.class.getDeclaredMethods()) {
@@ -527,7 +536,7 @@ class AgentProxyServiceTest {
             assertNotNull(expectedPerm, () -> "Unexpected admin endpoint method: " + method.getName());
             assertArrayEquals(new String[]{expectedPerm}, perm.value());
         }
-        assertEquals(10, adminEndpoints);
+        assertEquals(11, adminEndpoints);
     }
 
     @Test
@@ -838,5 +847,122 @@ class AgentProxyServiceTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value("C105"));
         }
+    }
+
+    @Test
+    void adminCsController_forwardsKbSearchDebugWithTrustedIdentityAnd60sTimeout() throws Exception {
+        HttpServer server = startStubServer();
+        AtomicReference<String> capturedMethod = new AtomicReference<>();
+        AtomicReference<String> capturedBody = new AtomicReference<>();
+        Map<String, List<String>> capturedHeaders = new ConcurrentHashMap<>();
+
+        server.createContext("/internal/cs/admin/kb/search-debug", exchange -> {
+            capturedMethod.set(exchange.getRequestMethod());
+            capturedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            exchange.getRequestHeaders().forEach((k, v) -> capturedHeaders.put(k.toLowerCase(), List.copyOf(v)));
+            byte[] resp = "{\"query\":\"VGN s99灯效\",\"final_parents\":[]}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json;charset=UTF-8");
+            exchange.sendResponseHeaders(200, resp.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(resp);
+            }
+        });
+
+        AgentProxyService proxyService = new AgentProxyService(createProperties(server));
+        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new AdminCsController(proxyService)).build();
+
+        LoginUser loginUser = new LoginUser();
+        BaseUserInfo userInfo = new BaseUserInfo();
+        userInfo.setId(23L);
+        userInfo.setUsername("rag_debugger");
+        userInfo.setNickname("检索 调试员");
+        loginUser.setUserInfo(userInfo);
+
+        String reqPayload = "{\"query\":\"VGN s99灯效\",\"top_k\":4,\"generate_answer\":false}";
+        try (MockedStatic<LoginUtils> loginUtilsMock = mockStatic(LoginUtils.class)) {
+            loginUtilsMock.when(LoginUtils::getLoginUser).thenReturn(loginUser);
+
+            mockMvc.perform(post("/admin/cs/kb/search-debug")
+                            .header("X-Admin-Id", "1")
+                            .header("X-Admin-Name", "spoofed")
+                            .header("X-Internal-Secret", "fake-secret")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(reqPayload))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.query").value("VGN s99灯效"));
+        }
+
+        assertEquals("POST", capturedMethod.get());
+        assertEquals(reqPayload, capturedBody.get());
+        assertEquals(List.of("23"), capturedHeaders.get("x-admin-id"));
+        assertEquals(List.of("kada-trusted-secret-2026"), capturedHeaders.get("x-internal-secret"));
+        String encodedName = capturedHeaders.get("x-admin-name").get(0);
+        assertTrue(encodedName.contains("%20"));
+        assertEquals("检索 调试员", java.net.URLDecoder.decode(encodedName, StandardCharsets.UTF_8));
+
+        // 验证 AdminCsController#searchDebugKb 显式使用 60s 超时透传
+        HttpClient mockHttpClient = mock(HttpClient.class);
+        AtomicReference<HttpRequest> capturedRequest = new AtomicReference<>();
+        @SuppressWarnings("unchecked")
+        HttpResponse<byte[]> mockResp = mock(HttpResponse.class);
+        when(mockResp.statusCode()).thenReturn(200);
+        when(mockResp.headers()).thenReturn(java.net.http.HttpHeaders.of(
+                Map.of("content-type", List.of("application/json")), (a, b) -> true));
+        when(mockResp.body()).thenReturn("{\"query\":\"ok\"}".getBytes(StandardCharsets.UTF_8));
+        when(mockHttpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenAnswer(inv -> {
+                    capturedRequest.set(inv.getArgument(0));
+                    return mockResp;
+                });
+
+        AgentProxyService spyProxy = new AgentProxyService(createProperties(server), mockHttpClient);
+        MockMvc timeoutMvc = MockMvcBuilders.standaloneSetup(new AdminCsController(spyProxy)).build();
+        try (MockedStatic<LoginUtils> loginUtilsMock = mockStatic(LoginUtils.class)) {
+            loginUtilsMock.when(LoginUtils::getLoginUser).thenReturn(loginUser);
+            timeoutMvc.perform(post("/admin/cs/kb/search-debug")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(reqPayload))
+                    .andExpect(status().isOk());
+        }
+        assertNotNull(capturedRequest.get());
+        assertEquals(Optional.of(Duration.ofSeconds(60)), capturedRequest.get().timeout());
+        assertEquals("/internal/cs/admin/kb/search-debug", capturedRequest.get().uri().getPath());
+    }
+
+    @Test
+    void forwardJson_respectsCustomTimeoutAndReturnsSanitizedErrorOnTimeout() throws Exception {
+        HttpServer server = startStubServer();
+        server.createContext("/internal/cs/admin/kb/search-debug", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            try {
+                Thread.sleep(600);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            byte[] resp = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, resp.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(resp);
+            }
+        });
+
+        AgentProperties props = createProperties(server);
+        AgentProxyService proxyService = new AgentProxyService(props);
+
+        ResponseEntity<byte[]> timeoutResp = proxyService.forwardJson(
+                HttpMethod.POST,
+                "/internal/cs/admin/kb/search-debug",
+                null,
+                new HttpHeaders(),
+                "{\"query\":\"slow\"}".getBytes(StandardCharsets.UTF_8),
+                ProxyIdentity.admin(1L, "admin"),
+                Duration.ofMillis(120));
+
+        assertEquals(504, timeoutResp.getStatusCode().value());
+        String body = new String(timeoutResp.getBody(), StandardCharsets.UTF_8);
+        assertTrue(body.contains("超时"));
+        assertFalse(body.contains(props.getInternalSecret()));
+        assertFalse(body.contains("HttpTimeoutException"));
     }
 }

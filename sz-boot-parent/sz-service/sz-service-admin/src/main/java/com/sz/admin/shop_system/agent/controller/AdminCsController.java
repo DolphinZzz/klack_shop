@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -37,6 +38,8 @@ import java.util.Map;
 @RequestMapping("/admin/cs")
 @RequiredArgsConstructor
 public class AdminCsController {
+
+    private static final Duration KB_SEARCH_DEBUG_TIMEOUT = Duration.ofSeconds(60);
 
     private final AgentProxyService agentProxyService;
 
@@ -216,6 +219,22 @@ public class AdminCsController {
                 request,
                 null,
                 currentAdminIdentity());
+    }
+
+    @Operation(summary = "管理端知识库 RAG 检索与精排调试")
+    @SaCheckLogin
+    @SaCheckPermission("cs.kb.query_table")
+    @DebounceIgnore
+    @PostMapping("/kb/search-debug")
+    public ResponseEntity<byte[]> searchDebugKb(HttpServletRequest request,
+                                                @RequestBody(required = false) byte[] body) {
+        return agentProxyService.forwardJson(
+                HttpMethod.POST,
+                "/internal/cs/admin/kb/search-debug",
+                request,
+                body,
+                currentAdminIdentity(),
+                KB_SEARCH_DEBUG_TIMEOUT);
     }
 
     private ProxyIdentity currentAdminIdentity() {
